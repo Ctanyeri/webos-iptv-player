@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanTitle, pickCandidate, resolveRating, type Candidate, type TextFetcher } from './imdb-rating';
+import { cleanTitle, LookupUnavailable, pickCandidate, resolveRating, type Candidate, type TextFetcher } from './imdb-rating';
 
 describe('cleanTitle', () => {
   it.each([
@@ -57,7 +57,7 @@ function fakeFetcher(routes: Array<[RegExp, unknown]>, seen: string[] = []): Tex
   return (url) => {
     seen.push(url);
     const hit = routes.find(([re]) => re.test(decodeURIComponent(url)));
-    return hit ? Promise.resolve(JSON.stringify(hit[1])) : Promise.reject(new Error('404'));
+    return hit ? Promise.resolve(JSON.stringify(hit[1])) : Promise.reject(Object.assign(new Error('404'), { status: 404 }));
   };
 }
 
@@ -96,6 +96,28 @@ describe('resolveRating', () => {
   it('shows nothing when no source matches', async () => {
     const f = fakeFetcher([[/wbsearchentities/, { search: [] }]]);
     expect(await resolveRating(f, { kind: 'movie', name: 'Alpha (2021)' })).toBeNull();
+  });
+
+  it('finds an English title through Cinemeta search', async () => {
+    const f = fakeFetcher([
+      [/catalog\/movie\/top\/search=Alpha Bravo\.json/, { metas: [
+        { id: 'tt0000004', name: 'Alpha Bravo', releaseInfo: '1990' },
+        { id: 'tt0000005', name: 'Alpha  Bravo', releaseInfo: '2025' },
+      ] }],
+      [/meta\/movie\/tt0000005\.json/, meta],
+    ]);
+    expect(await resolveRating(f, { kind: 'movie', name: 'AlphaBravo 2025'.replace('AlphaBravo', 'Alpha Bravo') }))
+      .toEqual({ imdbId: 'tt0000005', rating: '7.8' });
+  });
+
+  it('matches across spacing differences', () => {
+    expect(pickCandidate([{ qid: 'a', imdbId: 'tt0000001', label: '10 Alpha', year: 2025 }], '10Alpha', 2025)?.qid)
+      .toBe('a');
+  });
+
+  it('reports a rate limit as unavailable instead of a miss', async () => {
+    const f: TextFetcher = () => Promise.reject(Object.assign(new Error('HTTP 429'), { status: 429 }));
+    await expect(resolveRating(f, { kind: 'movie', name: 'Alpha (2021)' })).rejects.toBeInstanceOf(LookupUnavailable);
   });
 
   it('ignores a rating outside 0-10', async () => {

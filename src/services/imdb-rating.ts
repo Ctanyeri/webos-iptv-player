@@ -27,13 +27,15 @@ interface CacheRecord {
   i?: string; // IMDb id, absent when no match
   r?: string; // rating
   t: number; // fetched at (ms)
+  e?: 1; // a lookup failed on the network: retried soon, not trusted as a miss
 }
 
 export type TextFetcher = (url: string) => Promise<string>;
 
-const STORAGE_KEY = 'iptv_imdb_ratings_v1';
+const STORAGE_KEY = 'iptv_imdb_ratings_v2';
 const HIT_TTL_MS = 30 * 24 * 3600 * 1000;
 const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
+const ERROR_TTL_MS = 20 * 60 * 1000;
 const MAX_RECORDS = 6000;
 const MAX_CONCURRENT = 2;
 const REQUEST_TIMEOUT_MS = 12000;
@@ -108,9 +110,20 @@ function qs(params: Record<string, string>): string {
   return Object.keys(params).map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`).join('&');
 }
 
+/** A lookup that could not finish: rate limits, timeouts, server errors. */
+export class LookupUnavailable extends Error {}
+
+// A 404 or an unreadable body is an answer (no data); anything else is not.
 async function getJson<T>(fetcher: TextFetcher, url: string): Promise<T | null> {
+  let text: string;
   try {
-    return JSON.parse(await fetcher(url)) as T;
+    text = await fetcher(url);
+  } catch (err) {
+    if ((err as { status?: number } | null)?.status === 404) return null;
+    throw new LookupUnavailable(String(err));
+  }
+  try {
+    return JSON.parse(text) as T;
   } catch {
     return null;
   }
@@ -171,7 +184,24 @@ async function searchCandidates(fetcher: TextFetcher, title: string, language: s
 }
 
 function fold(s: string): string {
-  return s.toLocaleLowerCase('tr').replace(/[^0-9a-zçğıöşüâîû]+/g, ' ').trim();
+  return s.toLocaleLowerCase('tr').replace(/[^0-9a-zçğıöşüâîû]+/g, '');
+}
+
+interface CinemetaSearch { metas?: Array<{ id?: string; name?: string; releaseInfo?: string }> }
+
+async function cinemetaCandidates(fetcher: TextFetcher, kind: RatingKind, title: string): Promise<Candidate[]> {
+  const body = await getJson<CinemetaSearch>(fetcher,
+    `${CINEMETA}/catalog/${kind}/top/search=${encodeURIComponent(title)}.json`);
+  const out: Candidate[] = [];
+  for (const m of (body?.metas ?? []).slice(0, 10)) {
+    const imdbId = normalizeImdbId(m.id);
+    if (!imdbId) continue;
+    const y = parseInt(m.releaseInfo ?? '', 10);
+    const c: Candidate = { qid: imdbId, imdbId, label: m.name ?? '' };
+    if (y > 1800) c.year = y;
+    out.push(c);
+  }
+  return out;
 }
 
 /** Picks the candidate a title and year identify, or nothing when ambiguous. */
@@ -206,8 +236,13 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
   const { title, year: nameYear } = cleanTitle(q.name);
   if (title.length < 2) return null;
   const year = q.year ?? nameYear;
-  for (const language of ['tr', 'en']) {
-    const pick = pickCandidate(await searchCandidates(fetcher, title, language), title, year);
+  const searches: Array<() => Promise<Candidate[]>> = [
+    () => cinemetaCandidates(fetcher, q.kind, title),
+    () => searchCandidates(fetcher, title, 'tr'),
+    () => searchCandidates(fetcher, title, 'en'),
+  ];
+  for (const search of searches) {
+    const pick = pickCandidate(await search(), title, year);
     // Cinemeta answers only for the right kind, which rejects a film matched as a series.
     const hit = pick ? await tryId(pick.imdbId) : null;
     if (hit) return hit;
@@ -228,6 +263,8 @@ let fetcher: TextFetcher = (url) => fetchText(url, REQUEST_TIMEOUT_MS);
 
 function load(): Record<string, CacheRecord> {
   if (cache) return cache;
+  // v1 stored network failures as misses; drop it.
+  try { localStorage.removeItem('iptv_imdb_ratings_v1'); } catch { /* storage unavailable */ }
   try {
     cache = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') as Record<string, CacheRecord>;
   } catch {
@@ -264,7 +301,7 @@ function notify(): void {
 
 function fresh(rec: CacheRecord | undefined): boolean {
   if (!rec) return false;
-  return Date.now() - rec.t < (rec.r ? HIT_TTL_MS : MISS_TTL_MS);
+  return Date.now() - rec.t < (rec.r ? HIT_TTL_MS : rec.e ? ERROR_TTL_MS : MISS_TTL_MS);
 }
 
 function pump(): void {
@@ -277,7 +314,10 @@ function pump(): void {
         scheduleSave();
         if (hit) notify();
       })
-      .catch(() => undefined)
+      .catch(() => {
+        load()[job.key] = { t: Date.now(), e: 1 };
+        scheduleSave();
+      })
       .then(() => {
         delete inFlight[job.key];
         active--;

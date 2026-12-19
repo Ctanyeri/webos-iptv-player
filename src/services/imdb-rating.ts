@@ -32,7 +32,7 @@ interface CacheRecord {
 
 export type TextFetcher = (url: string) => Promise<string>;
 
-const STORAGE_KEY = 'iptv_imdb_ratings_v4';
+const STORAGE_KEY = 'iptv_imdb_ratings_v5';
 const HIT_TTL_MS = 30 * 24 * 3600 * 1000;
 const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
 const ERROR_TTL_MS = 20 * 60 * 1000;
@@ -53,10 +53,20 @@ const TAG_WORDS = [
   '1080p', '720p', '2160p', 'multi', 'vip', 'new', 'yeni',
   'altyazili', 'altyazılı', 'altyazi', 'altyazı', 'dublaj', 'dublajli', 'dublajlı',
   'tr', 'en', 'eng', 'tur', 'turkce', 'türkçe', 'sub', 'dub', 'subbed', 'dubbed',
+  // Streaming platforms panels add to a title.
+  'exxen', 'netflix', 'disney', 'disney+', 'blutv', 'gain', 'tabii', 'prime', 'amazon',
+  'hbo', 'hbomax', 'puhutv', 'tod', 'mubi', 'appletv', 'apple', 'max', 'orijinal', 'original',
 ];
 
+let tagSet: Record<string, true> | null = null;
+
 function isTagToken(token: string): boolean {
-  return TAG_WORDS.indexOf(token.toLocaleLowerCase('tr').replace(/[^a-z0-9çğıöşü]/g, '')) >= 0;
+  if (!tagSet) {
+    tagSet = {};
+    for (const w of TAG_WORDS) tagSet[fold(w)] = true;
+  }
+  const t = fold(token);
+  return !!t && tagSet[t] === true;
 }
 
 /** Strips panel prefixes and quality/language tags; captures a release year. */
@@ -135,11 +145,36 @@ async function getJson<T>(fetcher: TextFetcher, url: string): Promise<T | null> 
 
 interface CinemetaMeta { meta?: { id?: string; imdbRating?: string; name?: string; year?: string } | null }
 
-export async function cinemetaRating(fetcher: TextFetcher, kind: RatingKind, imdbId: string): Promise<string> {
+async function cinemetaMeta(fetcher: TextFetcher, kind: RatingKind, imdbId: string): Promise<{ name: string; rating: string }> {
   const body = await getJson<CinemetaMeta>(fetcher, `${CINEMETA}/meta/${kind}/${imdbId}.json`);
-  const rating = body?.meta?.imdbRating ?? '';
+  const meta = body?.meta;
+  const rating = meta?.imdbRating ?? '';
   const n = Number(rating);
-  return rating && n > 0 && n <= 10 ? n.toFixed(1) : '';
+  return { name: meta?.name ?? '', rating: rating && n > 0 && n <= 10 ? n.toFixed(1) : '' };
+}
+
+export async function cinemetaRating(fetcher: TextFetcher, kind: RatingKind, imdbId: string): Promise<string> {
+  return (await cinemetaMeta(fetcher, kind, imdbId)).rating;
+}
+
+function sameTitle(a: string, b: string): boolean {
+  const x = fold(a);
+  const y = fold(b);
+  return !!x && !!y && (x === y || x.indexOf(y) >= 0 || y.indexOf(x) >= 0);
+}
+
+/**
+ * The rating of an id IMDb files under `kind`. Cinemeta files some titles
+ * under the other kind, so that is tried too, but there it can answer with
+ * another title's data: its name must then match one of `names`.
+ */
+export async function verifiedRating(
+  fetcher: TextFetcher, imdbId: string, kind: RatingKind, names: string[],
+): Promise<string> {
+  const own = await cinemetaMeta(fetcher, kind, imdbId);
+  if (own.rating) return own.rating;
+  const other = await cinemetaMeta(fetcher, kind === 'movie' ? 'series' : 'movie', imdbId);
+  return other.rating && names.some((n) => sameTitle(other.name, n)) ? other.rating : '';
 }
 
 interface SparqlResult { results?: { bindings?: Array<Record<string, { value: string } | undefined>> } }
@@ -187,8 +222,14 @@ async function searchCandidates(fetcher: TextFetcher, title: string, language: s
   return hits.map((h) => byQid[h.id]).filter((c): c is Candidate => !!c);
 }
 
+// Case, accents, Turkish letters and punctuation do not tell titles apart.
 function fold(s: string): string {
-  return s.toLocaleLowerCase('tr').replace(/[^0-9a-zçğıöşüâîû]+/g, '');
+  return s.toLocaleLowerCase('tr').replace(/ı/g, 'i').normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/[^0-9a-z]+/g, '');
+}
+
+function words(s: string): string[] {
+  return s.split(/\s+/).map(fold).filter(Boolean);
 }
 
 interface CinemetaSearch { metas?: Array<{ id?: string; name?: string; releaseInfo?: string }> }
@@ -306,11 +347,21 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
   if (title.length < 2) return null;
   const year = q.year ?? nameYear;
   if (year !== undefined || title.length >= 4) {
-    const s = pickSuggestion(await imdbSuggestions(fetcher, title), q.kind, title, year);
+    let s = pickSuggestion(await imdbSuggestions(fetcher, title), q.kind, title, year);
+    // A long local title ("Alpha Bravo Cinayeti"): drop trailing words, keeping
+    // only results whose title holds every word left.
+    const all = title.split(/\s+/);
+    for (let n = all.length - 1; !s && n >= 2; n--) {
+      const head = all.slice(0, n).join(' ');
+      const need = words(head);
+      const list = (await imdbSuggestions(fetcher, head))
+        .filter((x) => need.every((w) => fold(x.label).indexOf(w) >= 0));
+      s = pickSuggestion(list, q.kind, head, year);
+    }
     if (s) {
       const other: RatingKind = q.kind === 'movie' ? 'series' : 'movie';
       const kind = TYPES[q.kind].indexOf(s.type) >= 0 ? q.kind : other;
-      const rating = await cinemetaRating(fetcher, kind, s.imdbId);
+      const rating = await verifiedRating(fetcher, s.imdbId, kind, [s.label, title]);
       // A known title with no rating yet stays blank rather than guessed elsewhere.
       return rating ? { imdbId: s.imdbId, rating } : null;
     }
@@ -347,6 +398,7 @@ function load(): Record<string, CacheRecord> {
     localStorage.removeItem('iptv_imdb_ratings_v1');
     localStorage.removeItem('iptv_imdb_ratings_v2');
     localStorage.removeItem('iptv_imdb_ratings_v3');
+    localStorage.removeItem('iptv_imdb_ratings_v4');
   } catch { /* storage unavailable */ }
   try {
     cache = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') as Record<string, CacheRecord>;

@@ -30,6 +30,11 @@ describe('cleanTitle', () => {
     expect(cleanTitle(raw).title).toBe(title);
   });
 
+  it('drops a streaming platform name', () => {
+    expect(cleanTitle('Alpha Bravo EXXEN').title).toBe('Alpha Bravo');
+    expect(cleanTitle('NETFLIX | Alpha').title).toBe('Alpha');
+  });
+
   it('keeps a bracketed subtitle that is not a tag', () => {
     expect(cleanTitle('Alpha (Bravo Charlie)').title).toBe('Alpha (Bravo Charlie)');
   });
@@ -124,6 +129,11 @@ describe('resolveRating', () => {
       .toEqual({ imdbId: 'tt0000005', rating: '7.8' });
   });
 
+  it('matches a title typed without Turkish letters', () => {
+    expect(pickSuggestion([{ imdbId: 'tt1', label: 'Çalgı Şarkısı', type: 'movie', year: 2001 },
+      { imdbId: 'tt2', label: 'Bravo', type: 'tvSeries', year: 2001 }], 'movie', 'Calgi Sarkisi')?.imdbId).toBe('tt1');
+  });
+
   it('matches across spacing differences', () => {
     expect(pickCandidate([{ qid: 'a', imdbId: 'tt0000001', label: '10 Alpha', year: 2025 }], '10Alpha', 2025)?.qid)
       .toBe('a');
@@ -197,10 +207,37 @@ describe('resolveRating via IMDb search', () => {
   it('finds a Turkish title through IMDb suggestions', async () => {
     const f = fakeFetcher([
       [/suggestion\/x\/yerel ad\.json/, { d: [{ id: 'tt0000007', l: 'Alpha Bravo', y: 2026, qid: 'movie' }] }],
-      [/meta\/movie\/tt0000007\.json/, { meta: { imdbRating: '6.1' } }],
+      [/meta\/movie\/tt0000007\.json/, { meta: { name: 'Alpha Bravo', imdbRating: '6.1' } }],
     ]);
     expect(await resolveRating(f, { kind: 'movie', name: 'Yerel Ad 2026' }))
       .toEqual({ imdbId: 'tt0000007', rating: '6.1' });
+  });
+
+  it('rejects another title Cinemeta files under the same id', async () => {
+    const f = fakeFetcher([
+      [/suggestion\/x\/yerel ad\.json/, { d: [{ id: 'tt0000008', l: 'Alpha', y: 2026, qid: 'tvMiniSeries' }] }],
+      [/meta\/series\/tt0000008\.json/, { meta: { name: 'Alpha', imdbRating: '' } }],
+      [/meta\/movie\/tt0000008\.json/, { meta: { name: 'Charlie Delta', imdbRating: '6.6' } }],
+    ]);
+    expect(await resolveRating(f, { kind: 'series', name: 'Yerel Ad 2026' })).toBeNull();
+  });
+
+  it('finds a series Cinemeta files as a film', async () => {
+    const f = fakeFetcher([
+      [/suggestion\/x\/alpha\.json/, { d: [{ id: 'tt0000009', l: 'Alpha', y: 2023, qid: 'tvMiniSeries' }] }],
+      [/meta\/series\/tt0000009\.json/, { meta: null }],
+      [/meta\/movie\/tt0000009\.json/, { meta: { name: 'Alpha', imdbRating: '7.2' } }],
+    ]);
+    expect(await resolveRating(f, { kind: 'series', name: 'Alpha' })).toEqual({ imdbId: 'tt0000009', rating: '7.2' });
+  });
+
+  it('drops trailing local words of a long title', async () => {
+    const f = fakeFetcher([
+      [/suggestion\/x\/alpha bravo\.json/, { d: [{ id: 'tt0000010', l: 'The Case of Alpha Bravó', y: 2026, qid: 'tvMiniSeries' }] }],
+      [/meta\/series\/tt0000010\.json/, { meta: { name: 'The Case of Alpha Bravó', imdbRating: '6.9' } }],
+    ]);
+    expect(await resolveRating(f, { kind: 'series', name: 'Alpha Bravo Cinayeti' }))
+      .toEqual({ imdbId: 'tt0000010', rating: '6.9' });
   });
 
   it('leaves a matched title without a rating blank', async () => {

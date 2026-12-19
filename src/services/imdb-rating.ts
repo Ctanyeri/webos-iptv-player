@@ -32,7 +32,7 @@ interface CacheRecord {
 
 export type TextFetcher = (url: string) => Promise<string>;
 
-const STORAGE_KEY = 'iptv_imdb_ratings_v3';
+const STORAGE_KEY = 'iptv_imdb_ratings_v4';
 const HIT_TTL_MS = 30 * 24 * 3600 * 1000;
 const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
 const ERROR_TTL_MS = 20 * 60 * 1000;
@@ -70,6 +70,8 @@ export function cleanTitle(raw: string): { title: string; year?: number } {
   // "(2023)", "[2023]", "- 2023" at the end.
   s = s.replace(/[([]\s*((?:19|20)\d{2})\s*[)\]]/g, (_m, y: string) => { take(y); return ' '; });
   s = s.replace(/\s[-–]\s*((?:19|20)\d{2})\s*$/, (_m, y: string) => { take(y); return ' '; });
+  // Season and episode markers: "S01", "S02E05", "1. Sezon", "Sezon 2", "Season 3", "Tüm Bölümler".
+  s = s.replace(/\s(?:S\d{1,2}(?:\s?E\d{1,3})?|\d{1,2}\.\s?sezon|sezon\s?\d{1,2}|season\s?\d{1,2}|t[üu]m\s+b[öo]l[üu]mler)(?=[\s)\]|:–-]|$)/gi, ' ');
   // Bracketed tags: "[TR]", "(Altyazılı)", "{4K}".
   s = s.replace(/[[({][^\])}]{0,24}[\])}]/g, (m) => {
     const inner = m.slice(1, -1).trim();
@@ -222,9 +224,15 @@ export function pickCandidate(cands: Candidate[], title: string, year?: number):
   return exact.length === 1 ? exact[0] : null;
 }
 
-interface ImdbSuggest { d?: Array<{ id?: string; l?: string; y?: number; qid?: string }> }
+interface ImdbSuggest { d?: Array<{ id?: string; l?: string; y?: number; yr?: string; qid?: string }> }
 
-export interface Suggestion { imdbId: string; label: string; year?: number; type: string }
+export interface Suggestion {
+  imdbId: string;
+  label: string;
+  year?: number;
+  type: string;
+  endYear?: number; // a series' last year; absent while it runs
+}
 
 const TYPES: Record<RatingKind, string[]> = {
   movie: ['movie', 'tvMovie', 'video'],
@@ -240,9 +248,17 @@ async function imdbSuggestions(fetcher: TextFetcher, title: string): Promise<Sug
     if (!imdbId) continue;
     const s: Suggestion = { imdbId, label: x.l ?? '', type: x.qid ?? '' };
     if (typeof x.y === 'number' && x.y > 1800) s.year = x.y;
+    const end = /^\d{4}-(\d{4})$/.exec(x.yr ?? '');
+    if (end) s.endYear = Number(end[1]);
     out.push(s);
   }
   return out;
+}
+
+// Panels date a series by any of its seasons, so any year of its run fits.
+function inRun(s: Suggestion, year: number): boolean {
+  if (s.year === undefined) return false;
+  return year >= s.year - 1 && (s.endYear === undefined || year <= s.endYear + 1);
 }
 
 /**
@@ -253,14 +269,21 @@ async function imdbSuggestions(fetcher: TextFetcher, title: string): Promise<Sug
 export function pickSuggestion(list: Suggestion[], kind: RatingKind, title: string, year?: number): Suggestion | null {
   const want = fold(title);
   const exact = list.filter((s) => fold(s.label) === want);
+  const typed = list.filter((s) => TYPES[kind].indexOf(s.type) >= 0);
   if (year === undefined) {
-    const typed = exact.filter((s) => TYPES[kind].indexOf(s.type) >= 0);
-    return typed.length === 1 ? typed[0] : null;
+    // IMDb's best match overall, when it is of the right kind.
+    if (list.length && typed[0] === list[0]) return list[0];
+    const exactTyped = exact.filter((s) => TYPES[kind].indexOf(s.type) >= 0);
+    return exactTyped.length === 1 ? exactTyped[0] : null;
   }
   // IMDb lists by popularity: the best known title of that kind and year wins.
-  const top = list.filter((s) => TYPES[kind].indexOf(s.type) >= 0).slice(0, 3);
+  const top = typed.slice(0, 3);
   const sameYear = top.filter((s) => s.year === year);
   if (sameYear.length) return sameYear[0];
+  if (kind === 'series') {
+    const running = top.filter((s) => inRun(s, year));
+    if (running.length) return running[0];
+  }
   const exactYear = exact.filter((s) => s.year === year);
   if (exactYear.length) return exactYear[0];
   return top.length && top[0].year !== undefined && Math.abs(top[0].year - year) <= 1 ? top[0] : null;
@@ -323,6 +346,7 @@ function load(): Record<string, CacheRecord> {
   try {
     localStorage.removeItem('iptv_imdb_ratings_v1');
     localStorage.removeItem('iptv_imdb_ratings_v2');
+    localStorage.removeItem('iptv_imdb_ratings_v3');
   } catch { /* storage unavailable */ }
   try {
     cache = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') as Record<string, CacheRecord>;

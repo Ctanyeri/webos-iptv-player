@@ -19,6 +19,17 @@ describe('cleanTitle', () => {
     expect(cleanTitle(raw)).toEqual(year === undefined ? { title } : { title, year });
   });
 
+  it.each([
+    ['Alpha Bravo S01', 'Alpha Bravo'],
+    ['Alpha S02E05', 'Alpha'],
+    ['Alpha 1. Sezon', 'Alpha'],
+    ['Alpha Sezon 2', 'Alpha'],
+    ['Alpha Season 3 (2021)', 'Alpha'],
+    ['Alpha - Tüm Bölümler', 'Alpha'],
+  ])('drops the season marker in %s', (raw, title) => {
+    expect(cleanTitle(raw).title).toBe(title);
+  });
+
   it('keeps a bracketed subtitle that is not a tag', () => {
     expect(cleanTitle('Alpha (Bravo Charlie)').title).toBe('Alpha (Bravo Charlie)');
   });
@@ -162,9 +173,23 @@ describe('pickSuggestion', () => {
     expect(pickSuggestion([sg('tt1', 'Alpha', 'movie', 2008)], 'movie', 'Alpha 8', 2026)).toBeNull();
   });
 
-  it('without a year trusts only one exact label', () => {
-    expect(pickSuggestion([sg('tt1', 'Alpha', 'movie', 2001)], 'movie', 'Yerel')).toBeNull();
-    expect(pickSuggestion([sg('tt1', 'Alpha', 'movie', 2001)], 'movie', 'Alpha')?.imdbId).toBe('tt1');
+  it('without a year trusts IMDb\'s best match when it is of the right kind', () => {
+    expect(pickSuggestion([sg('tt1', 'Alpha', 'tvSeries', 2011)], 'series', 'Yerel')?.imdbId).toBe('tt1');
+    expect(pickSuggestion([sg('tt1', 'Alpha', 'movie', 1983), sg('tt2', 'Alpha', 'tvSeries', 2011)], 'series', 'Yerel'))
+      .toBeNull();
+    expect(pickSuggestion([sg('tt1', 'Bravo', 'movie', 1983), sg('tt2', 'Alpha', 'tvSeries', 2011)], 'series', 'Alpha')?.imdbId)
+      .toBe('tt2');
+  });
+
+  it('accepts any year of a series\' run', () => {
+    const run = { ...sg('tt1', 'Alpha', 'tvSeries', 2022), endYear: 2025 };
+    expect(pickSuggestion([run], 'series', 'Yerel', 2024)?.imdbId).toBe('tt1');
+    expect(pickSuggestion([run], 'series', 'Yerel', 2027)).toBeNull();
+    expect(pickSuggestion([sg('tt2', 'Bravo', 'tvSeries', 2016)], 'series', 'Yerel', 2025)?.imdbId).toBe('tt2');
+  });
+
+  it('keeps a film to its release year', () => {
+    expect(pickSuggestion([sg('tt1', 'Alpha', 'movie', 2016)], 'movie', 'Yerel', 2025)).toBeNull();
   });
 });
 

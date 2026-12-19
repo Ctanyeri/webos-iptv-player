@@ -5,6 +5,7 @@ import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
 import { imdbRatingFor, type RatingQuery } from '../services/imdb-rating';
+import { ratingQueryFor } from '../services/rating-detail';
 import { loadSeriesCategories, loadSeriesInfo } from '../services/xtream-catalog';
 import { seriesCategory } from '../services/category-source';
 import { xtreamEpisodeUrl, type XtreamCredentials } from '../utils/xtream-url';
@@ -88,7 +89,7 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
   protected itemBackdrop(s: SeriesItem): string { return s.backdrop ?? ''; }
   protected itemCategoryId(s: SeriesItem): string { return s.categoryId; }
   protected itemRatingQuery(s: SeriesItem): RatingQuery {
-    return { kind: 'series', name: s.name, year: s.year, tmdbId: s.tmdbId };
+    return ratingQueryFor('series', s, this.account);
   }
   protected clearDetail(): void {
     this.detailController?.abort();

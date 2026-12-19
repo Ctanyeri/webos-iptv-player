@@ -10,6 +10,7 @@ import { CATALOG_PAGE_SIZE, openMovieCategory, openSeriesCategory, type Category
 import { CategoryWindow } from './category-window';
 import { cacheRecordRef } from './idb-cache';
 import { cachedImdbRating, catalogRatingQuery, onImdbRatings, prefetchImdbRatings } from './imdb-rating';
+import { ratingQueryFor } from './rating-detail';
 import { catalogParentalRequest, ParentalControlService } from './parental-control';
 import { loadSeries, loadVodStreams, refreshPagedCategory } from './xtream-catalog';
 
@@ -260,7 +261,7 @@ export class CategorySource<T extends CategoryItem> {
   private watchRatings(): void {
     if (!this.full) return;
     const pending = prefetchImdbRatings(this.full.slice(0, RATING_PREFETCH_LIMIT)
-      .map(item => catalogRatingQuery(this.kind, item)));
+      .map(item => ratingQueryFor(this.kind, item, this.account)));
     if (!pending || this.stopRatings) return;
     this.stopRatings = onImdbRatings(() => {
       if (this.resortTimer || this.lifetime.signal.aborted) return;

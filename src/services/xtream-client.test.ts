@@ -640,6 +640,15 @@ describe('XtreamClient VOD', () => {
     expect((await createXtreamClient(creds).getSeriesInfo('7'))!.trailer).toBe('abcDEF12_-z');
   });
 
+  it('reads the original title of a movie or series', async () => {
+    fetchTextMock.mockResolvedValue(JSON.stringify({ info: { o_name: 'Alpha Bravo' } }));
+    expect((await createXtreamClient(creds).getVodInfo('10'))!.originalName).toBe('Alpha Bravo');
+    fetchTextMock.mockResolvedValue(JSON.stringify({ info: { original_name: 'Alpha' }, episodes: {} }));
+    expect((await createXtreamClient(creds).getSeriesInfo('7'))!.originalName).toBe('Alpha');
+    fetchTextMock.mockResolvedValue(JSON.stringify({ info: { o_name: ' ' } }));
+    expect((await createXtreamClient(creds).getVodInfo('10'))!.originalName).toBeUndefined();
+  });
+
   it('takes the first non-empty series backdrop', async () => {
     fetchTextMock.mockResolvedValueOnce(JSON.stringify({ info: { backdrop_path: ['', 'http://host/b.jpg'] } }));
     expect((await createXtreamClient(creds).getSeriesInfo('1'))!.backdrop).toBe('http://host/b.jpg');

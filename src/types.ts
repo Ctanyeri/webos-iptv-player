@@ -593,6 +593,8 @@ export interface VodInfo {
   year: number;
   // A YouTube video ID; absent from details cached before trailers existed.
   trailer?: string;
+  // The panel's original-language title, when it sends one.
+  originalName?: string;
 }
 
 export interface SeriesCategory {
@@ -640,6 +642,7 @@ export interface SeriesInfo {
   tmdbId: string;
   year: number;
   trailer?: string;
+  originalName?: string;
   seasons: number[];
   episodesBySeason: Record<number, Episode[]>;
 }

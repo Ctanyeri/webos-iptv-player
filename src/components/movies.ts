@@ -5,6 +5,7 @@ import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
 import { imdbRatingFor, type RatingQuery } from '../services/imdb-rating';
+import { ratingQueryFor } from '../services/rating-detail';
 import { loadVodCategories, loadVodInfo } from '../services/xtream-catalog';
 import { movieCategory } from '../services/category-source';
 import { xtreamVodUrl } from '../utils/xtream-url';
@@ -46,7 +47,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
   protected itemBackdrop(v: VodItem): string { return v.backdrop ?? ''; }
   protected itemCategoryId(v: VodItem): string { return v.categoryId; }
   protected itemRatingQuery(v: VodItem): RatingQuery {
-    return { kind: 'movie', name: v.name, year: v.year, tmdbId: v.tmdbId };
+    return ratingQueryFor('vod', v, this.account);
   }
   protected clearDetail(): void {
     this.detailController?.abort();

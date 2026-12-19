@@ -133,6 +133,11 @@ function addCatalogMetadata(item: VodItem | SeriesItem, source: Record<string, u
   if (/^\d+$/.test(tmdbId)) item.tmdbId = tmdbId;
 }
 
+function originalNameOf(info: Record<string, unknown>): { originalName?: string } {
+  const name = firstNonEmptyString(info.o_name, info.original_name, info.original_title).trim();
+  return name ? { originalName: name } : {};
+}
+
 function firstNonEmptyString(...values: unknown[]): string {
   for (const value of values) {
     const text = toStr(value);
@@ -825,6 +830,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         tmdbId: toStr(i.tmdb_id ?? i.tmdb),
         year: Number(toStr(i.releasedate ?? i.release_date).slice(0, 4)) || 0,
         trailer: firstYoutubeVideoId(i.youtube_trailer, i.trailer, i.trailer_url),
+        ...originalNameOf(i),
       };
     },
 
@@ -937,6 +943,7 @@ export function createXtreamClient(creds: XtreamCredentials, accountId = '') {
         tmdbId: firstNonEmptyString(info.tmdb_id, info.tmdb),
         year: yearMatch ? Number(yearMatch[0]) : 0,
         trailer: firstYoutubeVideoId(info.youtube_trailer, info.trailer, info.trailer_url),
+        ...originalNameOf(info),
         seasons,
         episodesBySeason,
       };

@@ -310,3 +310,40 @@ describe('rating queue', () => {
     expect(imdbRatingFor(q)).toBe('7.3');
   });
 });
+
+describe('resolveRating through the panel detail', () => {
+  const nothing = (url: string): Promise<string> => Promise.resolve(JSON.stringify(
+    url.indexOf('suggestion') >= 0 ? { d: [] } : url.indexOf('catalog') >= 0 ? { metas: [] } : { search: [] }));
+
+  it('uses the detail\'s IMDb id when the title matches nothing', async () => {
+    const meta = fakeFetcher([[/meta\/movie\/tt0000014\.json/, { meta: { name: 'Alpha', imdbRating: '6.2' } }]]);
+    const f: TextFetcher = (url) => (url.indexOf('/meta/') >= 0 ? meta(url) : nothing(url));
+    let asked = 0;
+    const detail = (): Promise<{ imdbId: string }> => { asked++; return Promise.resolve({ imdbId: '0000014' }); };
+    expect(await resolveRating(f, { kind: 'movie', name: 'Yerel Ad - 2017', detail }))
+      .toEqual({ imdbId: 'tt0000014', rating: '6.2' });
+    expect(asked).toBe(1);
+  });
+
+  it('searches the detail\'s original title', async () => {
+    const found = fakeFetcher([
+      [/suggestion\/x\/alpha bravo\.json/, { d: [{ id: 'tt0000015', l: 'Alpha Bravo', y: 2017, qid: 'movie' }] }],
+      [/meta\/movie\/tt0000015\.json/, { meta: { name: 'Alpha Bravo', imdbRating: '5.4' } }],
+    ]);
+    const f: TextFetcher = (url) => (/alpha bravo|tt0000015/.test(decodeURIComponent(url)) ? found(url) : nothing(url));
+    const detail = (): Promise<{ originalName: string; year: number }> =>
+      Promise.resolve({ originalName: 'Alpha Bravo', year: 2017 });
+    expect(await resolveRating(f, { kind: 'movie', name: 'Yerel Ad - 2017', detail }))
+      .toEqual({ imdbId: 'tt0000015', rating: '5.4' });
+  });
+
+  it('does not ask for the detail when the title matches', async () => {
+    const f = fakeFetcher([
+      [/suggestion\/x\/alpha\.json/, { d: [{ id: 'tt0000016', l: 'Alpha', y: 2017, qid: 'movie' }] }],
+      [/meta\/movie\/tt0000016\.json/, { meta: { name: 'Alpha', imdbRating: '7.0' } }],
+    ]);
+    let asked = 0;
+    await resolveRating(f, { kind: 'movie', name: 'Alpha - 2017', detail: () => { asked++; return Promise.resolve(null); } });
+    expect(asked).toBe(0);
+  });
+});

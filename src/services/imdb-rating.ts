@@ -10,12 +10,21 @@ const log = createLogger('ImdbRating');
 
 export type RatingKind = 'movie' | 'series';
 
+export interface RatingDetail {
+  imdbId?: string;
+  tmdbId?: string;
+  originalName?: string;
+  year?: number;
+}
+
 export interface RatingQuery {
   kind: RatingKind;
   name: string;
   year?: number;
   imdbId?: string;
   tmdbId?: string;
+  // The panel's detail record, asked for only when the title alone matches nothing.
+  detail?: () => Promise<RatingDetail | null>;
 }
 
 export interface ImdbRating {
@@ -33,7 +42,7 @@ interface CacheRecord {
 export type TextFetcher = (url: string) => Promise<string>;
 
 const STORAGE_KEY = 'iptv_imdb_ratings_v5';
-const PURGE_KEY = 'iptv_imdb_ratings_v5_purged1';
+const PURGE_KEY = 'iptv_imdb_ratings_v5_purged2';
 const HIT_TTL_MS = 30 * 24 * 3600 * 1000;
 const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
 const ERROR_TTL_MS = 2 * 3600 * 1000;
@@ -396,6 +405,27 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
     // Cinemeta answers only for the right kind, which rejects a film matched as a series.
     const hit = pick ? await tryId(pick.imdbId) : null;
     if (hit) return hit;
+  }
+  if (q.detail) {
+    let d: RatingDetail | null = null;
+    try {
+      d = await q.detail();
+    } catch {
+      d = null;
+    }
+    if (d) {
+      const viaId = await tryId(normalizeImdbId(d.imdbId));
+      if (viaId) return viaId;
+      if (d.tmdbId && d.tmdbId.trim() !== (q.tmdbId ?? '').trim()) {
+        const viaTmdb = await tryId(await soft(() => imdbFromTmdb(fetcher, q.kind, d!.tmdbId!.trim()), ''));
+        if (viaTmdb) return viaTmdb;
+      }
+      const original = (d.originalName ?? '').trim();
+      if (original && fold(original) !== fold(title)) {
+        const viaName = await resolveRating(fetcher, { kind: q.kind, name: original, year: d.year || year });
+        if (viaName) return viaName;
+      }
+    }
   }
   if (degraded) throw new LookupUnavailable('wikidata');
   return null;

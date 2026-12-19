@@ -17,7 +17,7 @@ import { loadSeries, loadVodStreams, refreshPagedCategory } from './xtream-catal
 const log = createLogger('Catalog');
 
 // How many titles of a category a rating sort looks up, and how often it re-sorts as ratings land.
-const RATING_PREFETCH_LIMIT = 600;
+const RATING_PREFETCH_LIMIT = 3000;
 const RATING_RESORT_MS = 3000;
 
 export type CategoryItem = VodItem | SeriesItem;

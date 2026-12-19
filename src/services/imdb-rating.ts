@@ -50,9 +50,9 @@ const ERROR_TTL_MS = 2 * 3600 * 1000;
 const MAX_ATTEMPTS = 3;
 const BACKOFF_START_MS = 10000;
 const BACKOFF_MAX_MS = 5 * 60 * 1000;
-const MAX_RECORDS = 6000;
+const MAX_RECORDS = 25000;
 const MAX_CONCURRENT = 3;
-const MAX_QUEUE = 800;
+const MAX_QUEUE = 3500;
 const REQUEST_TIMEOUT_MS = 12000;
 
 const CINEMETA = 'https://v3-cinemeta.strem.io';

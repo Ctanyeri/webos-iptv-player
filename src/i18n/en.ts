@@ -514,6 +514,8 @@ export const EN_MESSAGES = {
   'settings.assrtDescription': 'Assrt.net primarily provides Chinese subtitles. The token is optional; leave blank to use the shared token.',
   'settings.imdbRatings': 'IMDb Ratings',
   'settings.omdbDescription': 'Optional. Fills in IMDb ratings the free sources lack, up to 900 lookups a day. Get a free key at omdbapi.com.',
+  'settings.imdbDataUrl': 'IMDb data address',
+  'settings.imdbDataUrlDescription': 'Optional. A home server\'s copy of IMDb\'s daily ratings, updated nightly. Ratings are read from it first.',
   'settings.ai': 'AI Features',
   'settings.aiIntro': 'Optional features powered by an AI model you choose: AI search, translation of subtitles, program info, and movie and series descriptions, and AI suggestions for EPG mapping, parental controls, and channel tidy-up.',
   'settings.aiUse': 'Use AI features',

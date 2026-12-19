@@ -42,8 +42,9 @@ interface CacheRecord {
 export type TextFetcher = (url: string) => Promise<string>;
 
 const STORAGE_KEY = 'iptv_imdb_ratings_v5';
-const PURGE_KEY = 'iptv_imdb_ratings_v5_purged2';
-const HIT_TTL_MS = 30 * 24 * 3600 * 1000;
+const PURGE_KEY = 'iptv_imdb_ratings_v5_purged3';
+// Ratings move; a found title is re-read after this, by its IMDb id.
+const HIT_TTL_MS = 3 * 24 * 3600 * 1000;
 const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
 const ERROR_TTL_MS = 2 * 3600 * 1000;
 const MAX_ATTEMPTS = 3;
@@ -348,6 +349,70 @@ export function pickSuggestion(list: Suggestion[], kind: RatingKind, title: stri
   return top.length && top[0].year !== undefined && Math.abs(top[0].year - year) <= 1 ? top[0] : null;
 }
 
+// --- IMDb's own daily ratings, prepared by a home server ---------------------
+// A server (Home Assistant here) splits IMDb's official title.ratings dataset
+// into 1000 files by the id's last three digits: <base>NNN.json holding
+// {"<id digits>": rating * 10}. When configured, it is the first rating source.
+
+const DATASET_URL_STORAGE = 'iptv_imdb_dataset_url';
+const DATASET_SHARDS = 1000;
+const DATASET_CACHE = 120;
+// The server refreshes nightly; a shard read longer ago is read again.
+const SHARD_TTL_MS = 6 * 3600 * 1000;
+let datasetUrl: string | null = null;
+const shards = new Map<number, { at: number; data: Promise<Record<string, number> | null> }>();
+
+export function getImdbDatasetUrl(): string {
+  if (datasetUrl === null) {
+    try {
+      datasetUrl = (localStorage.getItem(DATASET_URL_STORAGE) || '').trim();
+    } catch {
+      datasetUrl = '';
+    }
+  }
+  return datasetUrl;
+}
+
+/** Saves the dataset address; a new one looks up again every title still without a rating. */
+export function setImdbDatasetUrl(url: string): void {
+  let next = url.trim();
+  if (next && !/\/$/.test(next)) next += '/';
+  if (next === getImdbDatasetUrl()) return;
+  datasetUrl = next;
+  shards.clear();
+  try {
+    if (next) localStorage.setItem(DATASET_URL_STORAGE, next);
+    else localStorage.removeItem(DATASET_URL_STORAGE);
+  } catch { /* storage unavailable */ }
+  if (!next) return;
+  const c = load();
+  for (const k of Object.keys(c)) if (!c[k].r) delete c[k];
+  scheduleSave();
+}
+
+function shardOf(fetcher: TextFetcher, n: number): Promise<Record<string, number> | null> {
+  const held = shards.get(n);
+  if (held && Date.now() - held.at < SHARD_TTL_MS) return held.data;
+  const name = `00${n}`.slice(-3);
+  const data = getJson<Record<string, number>>(fetcher, `${getImdbDatasetUrl()}${name}.json`).catch(() => null);
+  const entry = { at: Date.now(), data };
+  // A failed read is not kept, so the next title tries again.
+  void data.then((value) => { if (!value && shards.get(n) === entry) shards.delete(n); });
+  shards.delete(n);
+  shards.set(n, entry);
+  if (shards.size > DATASET_CACHE) shards.delete(shards.keys().next().value as number);
+  return data;
+}
+
+/** IMDb's current rating for an id, from the daily dataset; '' when unknown or not configured. */
+export async function datasetRating(fetcher: TextFetcher, imdbId: string): Promise<string> {
+  if (!getImdbDatasetUrl()) return '';
+  const digits = imdbId.replace(/^tt0*/, '') || '0';
+  const shard = await shardOf(fetcher, Number(digits) % DATASET_SHARDS);
+  const value = shard ? shard[digits] : undefined;
+  return typeof value === 'number' && value >= 1 && value <= 100 ? (value / 10).toFixed(1) : '';
+}
+
 // --- OMDb, an optional fallback for ratings the free sources lack -----------
 
 let omdbKey: string | null = null;
@@ -467,9 +532,14 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
       return empty;
     }
   };
-  const tryId = async (imdbId: string): Promise<ImdbRating | null> => {
+  // `typed`: the id is known to be of the query's kind (from the panel, a typed
+  // TMDB mapping or IMDb's search); otherwise Cinemeta must confirm the kind.
+  const tryId = async (imdbId: string, typed = true): Promise<ImdbRating | null> => {
     if (!imdbId) return null;
-    const rating = await cinemetaRating(fetcher, q.kind, imdbId)
+    const current = await datasetRating(fetcher, imdbId);
+    if (current && typed) return { imdbId, rating: current };
+    const meta = await cinemetaMeta(fetcher, q.kind, imdbId);
+    const rating = (meta.name ? current : '') || meta.rating
       || await soft(() => omdbRatingById(fetcher, q.kind, imdbId), '');
     return rating ? { imdbId, rating } : null;
   };
@@ -501,7 +571,8 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
     if (s) {
       const other: RatingKind = q.kind === 'movie' ? 'series' : 'movie';
       const kind = TYPES[q.kind].indexOf(s.type) >= 0 ? q.kind : other;
-      const rating = await verifiedRating(fetcher, s.imdbId, kind, [s.label, title])
+      const rating = await datasetRating(fetcher, s.imdbId)
+        || await verifiedRating(fetcher, s.imdbId, kind, [s.label, title])
         || await soft(() => omdbRatingById(fetcher, kind, s!.imdbId), '');
       // A known title with no rating yet stays blank rather than guessed elsewhere.
       return rating ? { imdbId: s.imdbId, rating } : null;
@@ -515,7 +586,7 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
   for (const search of searches) {
     const pick = pickCandidate(await search(), title, year);
     // Cinemeta answers only for the right kind, which rejects a film matched as a series.
-    const hit = pick ? await tryId(pick.imdbId) : null;
+    const hit = pick ? await tryId(pick.imdbId, false) : null;
     if (hit) return hit;
   }
   const viaOmdb = await soft(() => omdbRatingByTitle(fetcher, q.kind, title, year), null);
@@ -655,6 +726,11 @@ function pump(): void {
   }
 }
 
+// A title matched before is re-read by its IMDb id, skipping the search.
+function refreshQuery(q: RatingQuery, rec: CacheRecord | undefined): RatingQuery {
+  return rec?.i && !q.imdbId ? { ...q, imdbId: rec.i } : q;
+}
+
 /** The cached rating, queuing a lookup when there is none yet. */
 export function imdbRatingFor(q: RatingQuery): string {
   if (!q.name && !q.imdbId) return '';
@@ -664,7 +740,7 @@ export function imdbRatingFor(q: RatingQuery): string {
   if (!inFlight[key]) {
     inFlight[key] = true;
     // Newest requests first: those are the tiles on screen.
-    queue.unshift({ key, q });
+    queue.unshift({ key, q: refreshQuery(q, rec) });
     if (queue.length > MAX_QUEUE) {
       for (const dropped of queue.splice(MAX_QUEUE)) delete inFlight[dropped.key];
     }
@@ -709,7 +785,7 @@ export function prefetchImdbRatings(qs: RatingQuery[]): number {
     pending++;
     if (inFlight[key] || queue.length >= MAX_QUEUE) continue;
     inFlight[key] = true;
-    queue.push({ key, q });
+    queue.push({ key, q: refreshQuery(q, c[key]) });
   }
   pump();
   return pending;
@@ -740,6 +816,8 @@ export function resetImdbRatingsForTest(f: TextFetcher): void {
   pausedUntil = 0;
   omdbKey = null;
   omdbRefused = false;
+  datasetUrl = null;
+  shards.clear();
   for (const k of Object.keys(inFlight)) delete inFlight[k];
   fetcher = f;
 }

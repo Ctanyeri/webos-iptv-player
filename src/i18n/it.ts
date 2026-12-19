@@ -510,6 +510,8 @@ export const IT_MESSAGES = {
   'settings.assrtDescription': 'Assrt.net offre principalmente sottotitoli in cinese. Il token è facoltativo; lascia vuoto per usare il token condiviso.',
   'settings.imdbRatings': 'Valutazioni IMDb',
   'settings.omdbDescription': 'Facoltativa. Completa le valutazioni IMDb mancanti nelle fonti gratuite, fino a 900 richieste al giorno. Ottieni una chiave gratuita su omdbapi.com.',
+  'settings.imdbDataUrl': 'Indirizzo dati IMDb',
+  'settings.imdbDataUrlDescription': 'Facoltativo. Una copia delle valutazioni giornaliere di IMDb sul tuo server domestico, aggiornata ogni notte. Le valutazioni vengono lette prima da qui.',
   'settings.ai': 'Funzionalità IA',
   'settings.aiIntro': 'Funzionalità opzionali basate sul modello IA che scegli: ricerca IA; traduzione di sottotitoli, info sui programmi e trame di film e serie; suggerimenti IA per la mappatura EPG, il controllo genitori e l’organizzazione dei canali.',
   'settings.aiUse': 'Usa le funzionalità IA',

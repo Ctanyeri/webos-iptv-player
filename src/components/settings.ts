@@ -12,7 +12,7 @@ import {
   StorageService,
   XTREAM_CATALOG_REFRESH_HOUR_OPTIONS,
 } from '../services/storage-service';
-import { getOmdbKey, setOmdbKey } from '../services/imdb-rating';
+import { getImdbDatasetUrl, getOmdbKey, setImdbDatasetUrl, setOmdbKey } from '../services/imdb-rating';
 import { EpgService } from '../services/epg-service';
 import { ChannelCustomizationService } from '../services/channel-customization';
 import { PlaylistService } from '../services/playlist-service';
@@ -1200,6 +1200,14 @@ export class Settings {
               </div>
               <div class="settings-section">
                 <h3 class="settings-section-title">${t('settings.imdbRatings')}</h3>
+                <div class="settings-row">
+                  <div class="settings-field wide">
+                    <label>${t('settings.imdbDataUrl')}</label>
+                    <input type="text" class="settings-input" data-focusable data-key="imdb-data-url" id="imdb-data-url"
+                           value="${getImdbDatasetUrl()}" placeholder="https://host/local/imdb/">
+                    <div class="settings-item-hint">${t('settings.imdbDataUrlDescription')}</div>
+                  </div>
+                </div>
                 <div class="settings-row">
                   <div class="settings-field wide">
                     <label><span class="settings-domain">OMDbAPI.com</span> ${t('settings.apiKey')}</label>
@@ -3710,6 +3718,7 @@ export class Settings {
     });
 
     setOmdbKey(osVal('omdb-key'));
+    setImdbDatasetUrl(osVal('imdb-data-url'));
 
     StorageService.setLlmConfig(this.aiFormConfig());
     // Turned on here: the first run starts now, as the prompt said.

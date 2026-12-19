@@ -506,6 +506,8 @@ export const ZH_CN_MESSAGES = {
   'settings.assrtDescription': 'Assrt.net 主要提供中文字幕，令牌可选，留空时使用共享令牌。',
   'settings.imdbRatings': 'IMDb 评分',
   'settings.omdbDescription': '可选。补充免费来源缺少的 IMDb 评分，每天最多查询 900 次。可在 omdbapi.com 免费获取密钥。',
+  'settings.imdbDataUrl': 'IMDb 数据地址',
+  'settings.imdbDataUrlDescription': '可选。家庭服务器上的 IMDb 每日评分副本，每晚更新。优先从这里读取评分。',
   'settings.ai': 'AI 功能',
   'settings.aiIntro': '由你选择的 AI 模型提供的可选功能：AI 搜索；字幕、节目信息以及电影和剧集简介的翻译；EPG 映射、家长控制和频道整理的 AI 推荐。',
   'settings.aiUse': '开启 AI 功能',

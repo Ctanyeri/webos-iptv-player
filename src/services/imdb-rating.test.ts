@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  cachedImdbRating, cleanTitle, detailImdbRating, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating, setOmdbKey,
+  cachedImdbRating, cleanTitle, datasetRating, detailImdbRating, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating, setImdbDatasetUrl, setOmdbKey,
   type Candidate, type Suggestion, type TextFetcher,
 } from './imdb-rating';
 
@@ -426,5 +426,72 @@ describe('OMDb fallback', () => {
     const after: string[] = [];
     await resolveRating(fakeFetcher([suggest, noRating], after), { kind: 'series', name: 'Alpha', year: 2026 });
     expect(after.some((u) => u.indexOf('omdbapi') >= 0)).toBe(false);
+  });
+});
+
+describe('IMDb daily dataset', () => {
+  let store: Record<string, string>;
+  beforeEach(() => {
+    store = {};
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => (k in store ? store[k] : null),
+      setItem: (k: string, v: string) => { store[k] = v; },
+      removeItem: (k: string) => { delete store[k]; },
+    });
+    resetImdbRatingsForTest(() => Promise.reject(new Error('unused')));
+    setImdbDatasetUrl('http://host/imdb');
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it('reads the rating from the shard of the id\'s last three digits', async () => {
+    const seen: string[] = [];
+    const f = fakeFetcher([[/host\/imdb\/123\.json/, { 37675123: 53 }]], seen);
+    expect(await datasetRating(f, 'tt37675123')).toBe('5.3');
+    expect(await datasetRating(f, 'tt37675123')).toBe('5.3');
+    expect(seen.filter((u) => u.indexOf('123.json') >= 0)).toHaveLength(1);
+    expect(await datasetRating(f, 'tt0000123')).toBe('');
+  });
+
+  it('prefers the dataset over a stale source for an IMDb match', async () => {
+    const f = fakeFetcher([
+      [/suggestion\/x\/alpha\.json/, { d: [{ id: 'tt0000030', l: 'Alpha', y: 2026, qid: 'movie' }] }],
+      [/host\/imdb\/030\.json/, { 30: 61 }],
+      [/meta\/movie\/tt0000030\.json/, { meta: { name: 'Alpha' } }],
+    ]);
+    expect(await resolveRating(f, { kind: 'movie', name: 'Alpha', year: 2026 })).toEqual({ imdbId: 'tt0000030', rating: '6.1' });
+  });
+
+  it('needs the kind confirmed for an untyped candidate', async () => {
+    const f = fakeFetcher([
+      [/catalog\/series\/top\/search=Alpha\.json/, { metas: [{ id: 'tt0000031', name: 'Alpha', releaseInfo: '2026' }] }],
+      [/host\/imdb\/031\.json/, { 31: 70 }],
+      [/meta\/series\/tt0000031\.json/, { meta: {} }],
+    ]);
+    expect(await resolveRating(f, { kind: 'series', name: 'Alpha', year: 2026 })).toBeNull();
+  });
+
+  it('re-reads a found title by its id once its rating is old', async () => {
+    vi.useFakeTimers();
+    const seen: string[] = [];
+    let rating = 61;
+    resetImdbRatingsForTest((url) => {
+      seen.push(url);
+      return fakeFetcher([
+        [/suggestion\/x\/alpha\.json/, { d: [{ id: 'tt0000032', l: 'Alpha', y: 2026, qid: 'movie' }] }],
+        [/host\/imdb\/032\.json/, { 32: rating }],
+      ])(url);
+    });
+    setImdbDatasetUrl('http://host/imdb/');
+    const q = { kind: 'movie' as const, name: 'Alpha', year: 2026 };
+    imdbRatingFor(q);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(imdbRatingFor(q)).toBe('6.1');
+    rating = 66;
+    vi.setSystemTime(Date.now() + 4 * 24 * 3600 * 1000);
+    seen.length = 0;
+    expect(imdbRatingFor(q)).toBe('6.1');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(imdbRatingFor(q)).toBe('6.6');
+    expect(seen.some((u) => u.indexOf('suggestion') >= 0)).toBe(false);
   });
 });

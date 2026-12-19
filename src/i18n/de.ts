@@ -512,6 +512,8 @@ export const DE_MESSAGES = {
   'settings.assrtDescription': 'Assrt.net bietet hauptsächlich chinesische Untertitel. Der Token ist optional; leer lassen, um den gemeinsamen Token zu verwenden.',
   'settings.imdbRatings': 'IMDb-Bewertungen',
   'settings.omdbDescription': 'Optional. Ergänzt IMDb-Bewertungen, die den kostenlosen Quellen fehlen, mit bis zu 900 Abfragen pro Tag. Einen kostenlosen Schlüssel gibt es auf omdbapi.com.',
+  'settings.imdbDataUrl': 'IMDb-Datenadresse',
+  'settings.imdbDataUrlDescription': 'Optional. Eine Kopie der täglichen IMDb-Bewertungen auf Ihrem Heimserver, jede Nacht aktualisiert. Bewertungen werden zuerst von dort gelesen.',
   'settings.ai': 'KI-Funktionen',
   'settings.aiIntro': 'Optionale Funktionen mit einem KI-Modell Ihrer Wahl: KI-Suche; Übersetzung von Untertiteln, Sendungsinfos sowie Film- und Serienbeschreibungen; KI-Vorschläge für EPG-Zuordnung, Kindersicherung und das Aufräumen der Senderliste.',
   'settings.aiUse': 'KI-Funktionen verwenden',

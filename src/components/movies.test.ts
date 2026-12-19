@@ -58,6 +58,17 @@ vi.mock('../services/vod-translation', () => ({
 vi.mock('../services/xtream-catalog', () => catalogMock);
 vi.mock('../services/storage-service', () => ({ StorageService: storageMock }));
 vi.mock('./toast', () => ({ showToast: toastMock.showToast }));
+// IMDb ratings by title, as the rating sort reads them; no network.
+const { imdbMock } = vi.hoisted(() => ({
+  imdbMock: { ratings: { 'Title 10': '5', 'Title 2': '9', 'Title 1': '7' } as Record<string, string> },
+}));
+vi.mock('../services/imdb-rating', () => ({
+  imdbRatingFor: () => '',
+  onImdbRatings: () => () => undefined,
+  prefetchImdbRatings: () => 0,
+  cachedImdbRating: (q: { name: string }) => imdbMock.ratings[q.name] ?? '',
+  catalogRatingQuery: (_kind: string, item: { name: string }) => ({ kind: 'movie', name: item.name }),
+}));
 
 import { Movies } from './movies';
 import { CONFIG } from '../config';
@@ -561,6 +572,12 @@ describe('Movies browse + grid', () => {
       view.handleAction('back');
       expect(order()).toEqual(['10', '2', '1']);
       expect(browse().querySelector('[data-sort-direction="desc"]')?.getAttribute('aria-checked')).toBe('true');
+    });
+
+    it('sorts by the IMDb rating, not the panel rating', async () => {
+      storageMock.getCatalogSort.mockReturnValue({ by: 'rating', direction: 'desc' });
+      await openWith(undefined, streams().map(item => ({ ...item, rating: item.streamId === '10' ? '10' : '1' })));
+      expect(order()).toEqual(['2', '1', '10']);
     });
 
     it('restores the persisted movie preference when reopening', async () => {

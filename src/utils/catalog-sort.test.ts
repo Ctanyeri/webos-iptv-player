@@ -189,3 +189,22 @@ describe('sortCatalogItems', () => {
     expect(sorted).not.toBe(one);
   });
 });
+
+describe('sortCatalogItems with an external rating', () => {
+  const items = [
+    { name: 'Alpha', rating: '9' },
+    { name: 'Bravo', rating: '1' },
+    { name: 'Charlie', rating: '5' },
+  ];
+  const imdb: Record<string, string> = { Bravo: '8.1', Charlie: '6.4' };
+
+  it('sorts by the supplied rating and trails titles without one', () => {
+    const sorted = sortCatalogItems(items, 'rating', 'en', 'desc', (item) => imdb[item.name] ?? '');
+    expect(sorted.map((i) => i.name)).toEqual(['Bravo', 'Charlie', 'Alpha']);
+  });
+
+  it('keeps the trailing titles last when ascending', () => {
+    const sorted = sortCatalogItems(items, 'rating', 'en', 'asc', (item) => imdb[item.name] ?? '');
+    expect(sorted.map((i) => i.name)).toEqual(['Charlie', 'Bravo', 'Alpha']);
+  });
+});

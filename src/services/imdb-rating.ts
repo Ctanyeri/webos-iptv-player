@@ -37,7 +37,8 @@ const HIT_TTL_MS = 30 * 24 * 3600 * 1000;
 const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
 const ERROR_TTL_MS = 20 * 60 * 1000;
 const MAX_RECORDS = 6000;
-const MAX_CONCURRENT = 2;
+const MAX_CONCURRENT = 4;
+const MAX_QUEUE = 800;
 const REQUEST_TIMEOUT_MS = 12000;
 
 const CINEMETA = 'https://v3-cinemeta.strem.io';
@@ -394,12 +395,43 @@ export function imdbRatingFor(q: RatingQuery): string {
     inFlight[key] = true;
     // Newest requests first: those are the tiles on screen.
     queue.unshift({ key, q });
-    if (queue.length > 200) {
-      for (const dropped of queue.splice(200)) delete inFlight[dropped.key];
+    if (queue.length > MAX_QUEUE) {
+      for (const dropped of queue.splice(MAX_QUEUE)) delete inFlight[dropped.key];
     }
     pump();
   }
   return rec?.r ?? '';
+}
+
+/** The cached rating only, without queuing a lookup. */
+export function cachedImdbRating(q: RatingQuery): string {
+  if (!q.name && !q.imdbId) return '';
+  return load()[cacheKey(q)]?.r ?? '';
+}
+
+/** Queues lookups behind the on-screen ones, as room allows; returns how many are pending. */
+export function prefetchImdbRatings(qs: RatingQuery[]): number {
+  const c = load();
+  let pending = 0;
+  for (const q of qs) {
+    if (!q.name && !q.imdbId) continue;
+    const key = cacheKey(q);
+    if (fresh(c[key])) continue;
+    pending++;
+    if (inFlight[key] || queue.length >= MAX_QUEUE) continue;
+    inFlight[key] = true;
+    queue.push({ key, q });
+  }
+  pump();
+  return pending;
+}
+
+/** The query a catalog item's tile uses, so sorting reads the same cache entry. */
+export function catalogRatingQuery(
+  kind: 'vod' | 'series',
+  item: { name: string; year?: number; tmdbId?: string },
+): RatingQuery {
+  return { kind: kind === 'vod' ? 'movie' : 'series', name: item.name, year: item.year, tmdbId: item.tmdbId };
 }
 
 export function onImdbRatings(fn: () => void): () => void {

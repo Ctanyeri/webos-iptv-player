@@ -9,10 +9,15 @@ import { CATEGORY_PAGE_THRESHOLD, categoryWriteVersion } from './catalog-chunks'
 import { CATALOG_PAGE_SIZE, openMovieCategory, openSeriesCategory, type CategoryOpen } from './catalog-pages';
 import { CategoryWindow } from './category-window';
 import { cacheRecordRef } from './idb-cache';
+import { cachedImdbRating, catalogRatingQuery, onImdbRatings, prefetchImdbRatings } from './imdb-rating';
 import { catalogParentalRequest, ParentalControlService } from './parental-control';
 import { loadSeries, loadVodStreams, refreshPagedCategory } from './xtream-catalog';
 
 const log = createLogger('Catalog');
+
+// How many titles of a category a rating sort looks up, and how often it re-sorts as ratings land.
+const RATING_PREFETCH_LIMIT = 600;
+const RATING_RESORT_MS = 3000;
 
 export type CategoryItem = VodItem | SeriesItem;
 export interface CategoryFilter {
@@ -57,6 +62,9 @@ export class CategorySource<T extends CategoryItem> {
   private genreList?: string[];
   private folded?: Map<T, string>;
   private pending: 'range' | 'list' | null = null;
+  private stopRatings?: () => void;
+  private resortTimer?: ReturnType<typeof setTimeout>;
+  private readonly imdbOf = (item: T): string => cachedImdbRating(catalogRatingQuery(this.kind, item));
   onChange?: (change: 'range' | 'list' | 'failed') => void;
 
   constructor(
@@ -214,8 +222,11 @@ export class CategorySource<T extends CategoryItem> {
   private rebuild(resort: boolean, hide = false): void {
     if (!this.full) return;
     const { sort, hidden, watched, filter } = this.options;
+    // Rating sorts by IMDb rating; titles without one trail.
     if (resort) this.sorted = sort.by === 'default' ? this.full
-      : sortCatalogItems(this.full, sort.by, getLocale(), sort.direction);
+      : sortCatalogItems(this.full, sort.by, getLocale(), sort.direction,
+        sort.by === 'rating' ? this.imdbOf : undefined);
+    if (resort && sort.by === 'rating') this.watchRatings();
     if (resort || hide) this.visible = !hidden.size ? this.sorted : this.sorted.filter(item => !hidden.has(idOf(item)));
     if (!filter?.query.trim()) this.folded = undefined;
     if (!filter && this.canSummarize && !this.canPage()) {
@@ -242,6 +253,23 @@ export class CategorySource<T extends CategoryItem> {
       const names = this.folded ??= new Map<T, string>();
       if (!names.has(item)) names.set(item, foldSearchText(item.name));
       return names.get(item)!.includes(query);
+    });
+  }
+
+  // Look up the category's ratings and re-sort as they arrive.
+  private watchRatings(): void {
+    if (!this.full) return;
+    const pending = prefetchImdbRatings(this.full.slice(0, RATING_PREFETCH_LIMIT)
+      .map(item => catalogRatingQuery(this.kind, item)));
+    if (!pending || this.stopRatings) return;
+    this.stopRatings = onImdbRatings(() => {
+      if (this.resortTimer || this.lifetime.signal.aborted) return;
+      this.resortTimer = setTimeout(() => {
+        this.resortTimer = undefined;
+        if (this.options.sort.by !== 'rating' || !this.full || this.pending) return;
+        this.rebuild(true);
+        this.onChange?.('list');
+      }, RATING_RESORT_MS);
     });
   }
 
@@ -287,6 +315,9 @@ export class CategorySource<T extends CategoryItem> {
 
   close(): void {
     this.onChange = undefined;
+    this.stopRatings?.();
+    this.stopRatings = undefined;
+    if (this.resortTimer) clearTimeout(this.resortTimer);
     this.lifetime.abort();
     this.window?.close();
     this.window = undefined;

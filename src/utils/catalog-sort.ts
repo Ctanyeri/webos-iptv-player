@@ -27,8 +27,11 @@ export function isCatalogSortDirection(value: unknown): value is CatalogSortDire
   return value === 'asc' || value === 'desc';
 }
 
-function numericValue(item: CatalogSortItem, sort: CatalogSort): number | null {
-  const raw: unknown = sort === 'added' ? item.addedAt : sort === 'year' ? item.year : item.rating;
+function numericValue<I extends CatalogSortItem>(
+  item: I, sort: CatalogSort, ratingOf?: (item: I) => string,
+): number | null {
+  const raw: unknown = sort === 'added' ? item.addedAt : sort === 'year' ? item.year
+    : ratingOf ? ratingOf(item) : item.rating;
   if (typeof raw === 'string' ? !raw.trim() : typeof raw !== 'number') return null;
   const value = Number(raw);
   return Number.isFinite(value) && value >= 0
@@ -41,6 +44,7 @@ export function sortCatalogItems<I extends CatalogSortItem>(
   sort: CatalogSort,
   locale: string,
   direction: CatalogSortDirection = defaultSortDirection(sort),
+  ratingOf?: (item: I) => string,
 ): I[] {
   if (sort === 'default') return items.slice();
   const collator = sort === 'name'
@@ -51,7 +55,7 @@ export function sortCatalogItems<I extends CatalogSortItem>(
     item,
     index,
     name: collator ? item.name.trim() : '',
-    value: collator ? null : numericValue(item, sort),
+    value: collator ? null : numericValue(item, sort, ratingOf),
   })).sort((a, b) => {
     if (collator) {
       if (!a.name || !b.name) return (a.name ? -1 : b.name ? 1 : 0) || a.index - b.index;

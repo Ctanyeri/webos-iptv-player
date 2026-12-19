@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  cleanTitle, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating,
+  cachedImdbRating, cleanTitle, detailImdbRating, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating,
   type Candidate, type Suggestion, type TextFetcher,
 } from './imdb-rating';
 
@@ -345,5 +345,22 @@ describe('resolveRating through the panel detail', () => {
     let asked = 0;
     await resolveRating(f, { kind: 'movie', name: 'Alpha - 2017', detail: () => { asked++; return Promise.resolve(null); } });
     expect(asked).toBe(0);
+  });
+});
+
+describe('detailImdbRating', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('shares a rating found from the detail with the title\'s tile', async () => {
+    vi.useFakeTimers();
+    resetImdbRatingsForTest(fakeFetcher([
+      [/meta\/series\/tt0000017\.json/, { meta: { name: 'Alpha', imdbRating: '8.0' } }],
+    ]));
+    const tile = { kind: 'series' as const, name: 'Yerel Ad' };
+    const detail = { ...tile, imdbId: 'tt0000017' };
+    expect(detailImdbRating(detail, tile)).toBe('');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(detailImdbRating(detail, tile)).toBe('8.0');
+    expect(cachedImdbRating(tile)).toBe('8.0');
   });
 });

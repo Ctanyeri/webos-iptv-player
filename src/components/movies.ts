@@ -4,8 +4,8 @@ import { html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
-import { imdbRatingFor, type RatingQuery } from '../services/imdb-rating';
-import { ratingQueryFor } from '../services/rating-detail';
+import { catalogRatingQuery, detailImdbRating, type RatingQuery } from '../services/imdb-rating';
+import { detailRatingQuery, ratingQueryFor } from '../services/rating-detail';
 import { loadVodCategories, loadVodInfo } from '../services/xtream-catalog';
 import { movieCategory } from '../services/category-source';
 import { xtreamVodUrl } from '../utils/xtream-url';
@@ -316,10 +316,7 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     const mins = info && info.durationSecs > 0
       ? t('catalog.minutes', { count: runtimeMinutes(info.durationSecs) })
       : '';
-    const imdb = imdbRatingFor({
-      kind: 'movie', name: vod.name, year: info?.year || vod.year,
-      imdbId: info?.imdbId, tmdbId: info?.tmdbId || vod.tmdbId,
-    });
+    const imdb = detailImdbRating(detailRatingQuery('vod', vod, info), catalogRatingQuery('vod', vod));
     const meta = [year, mins, info?.genre, imdb ? `IMDb ${imdb}` : vod.rating].filter((s) => !!s);
     const watchlisted = StorageService.isWatchlisted(a.id, 'vod', vod.streamId);
     const watched = this.watchedIds.has(vod.streamId);

@@ -559,6 +559,25 @@ export function imdbRatingFor(q: RatingQuery): string {
   return rec?.r ?? '';
 }
 
+/**
+ * A detail screen's rating, from ids its detail record carries. Once found it
+ * is also kept under the tile's query, so the title's tile shows it too.
+ */
+export function detailImdbRating(detail: RatingQuery, tile: RatingQuery): string {
+  const rating = imdbRatingFor(detail);
+  if (rating) {
+    const c = load();
+    const key = cacheKey(tile);
+    if (key !== cacheKey(detail) && c[key]?.r !== rating) {
+      const rec = c[cacheKey(detail)];
+      c[key] = { i: rec?.i, r: rating, t: Date.now() };
+      scheduleSave();
+      notify();
+    }
+  }
+  return rating;
+}
+
 /** The cached rating only, without queuing a lookup. */
 export function cachedImdbRating(q: RatingQuery): string {
   if (!q.name && !q.imdbId) return '';

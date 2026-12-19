@@ -64,6 +64,7 @@ const { imdbMock } = vi.hoisted(() => ({
 }));
 vi.mock('../services/imdb-rating', () => ({
   imdbRatingFor: () => '',
+  detailImdbRating: () => '',
   onImdbRatings: () => () => undefined,
   prefetchImdbRatings: () => 0,
   cachedImdbRating: (q: { name: string }) => imdbMock.ratings[q.name] ?? '',

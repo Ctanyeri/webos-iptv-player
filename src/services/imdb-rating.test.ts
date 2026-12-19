@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { cleanTitle, LookupUnavailable, pickCandidate, resolveRating, type Candidate, type TextFetcher } from './imdb-rating';
+import {
+  cleanTitle, LookupUnavailable, pickCandidate, pickSuggestion, resolveRating,
+  type Candidate, type Suggestion, type TextFetcher,
+} from './imdb-rating';
 
 describe('cleanTitle', () => {
   it.each([
@@ -123,5 +126,65 @@ describe('resolveRating', () => {
   it('ignores a rating outside 0-10', async () => {
     const f = fakeFetcher([[/meta\/movie\/tt0000001\.json/, { meta: { imdbRating: '0' } }]]);
     expect(await resolveRating(f, { kind: 'movie', name: '', imdbId: 'tt0000001' })).toBeNull();
+  });
+});
+
+describe('pickSuggestion', () => {
+  const sg = (id: string, label: string, type: string, year?: number): Suggestion =>
+    (year === undefined ? { imdbId: id, label, type } : { imdbId: id, label, type, year });
+
+  it('trusts the top film of the year for a local title', () => {
+    const list = [sg('tt1', 'Alpha Bravo', 'movie', 2026), sg('tt2', 'Charlie', 'movie', 2016)];
+    expect(pickSuggestion(list, 'movie', 'Yerel Ad', 2026)?.imdbId).toBe('tt1');
+  });
+
+  it('prefers the exact year over a sequel a year apart', () => {
+    const list = [sg('tt1', 'Alpha: Part Two', 'movie', 2026), sg('tt2', 'Alpha', 'movie', 2025)];
+    expect(pickSuggestion(list, 'movie', 'Yerel', 2025)?.imdbId).toBe('tt2');
+  });
+
+  it('skips results of the other kind', () => {
+    const list = [sg('tt1', 'Alpha', 'tvSeries', 2026), sg('tt2', 'Alpha 2', 'movie', 2026)];
+    expect(pickSuggestion(list, 'movie', 'Yerel', 2026)?.imdbId).toBe('tt2');
+  });
+
+  it('keeps an exact label of the year whatever its kind', () => {
+    const list = [sg('tt1', 'Alpha 8', 'tvSeries', 2026), sg('tt2', 'Alpha', 'movie', 2008)];
+    expect(pickSuggestion(list, 'movie', 'Alpha 8', 2026)?.imdbId).toBe('tt1');
+  });
+
+  it('prefers the more popular title of the year over an exact label', () => {
+    const list = [sg('tt1', 'Alpha: Bravo', 'movie', 2017), sg('tt2', 'Alpha', 'movie', 2017)];
+    expect(pickSuggestion(list, 'movie', 'Alpha', 2017)?.imdbId).toBe('tt1');
+  });
+
+  it('rejects a top result from another year', () => {
+    expect(pickSuggestion([sg('tt1', 'Alpha', 'movie', 2008)], 'movie', 'Alpha 8', 2026)).toBeNull();
+  });
+
+  it('without a year trusts only one exact label', () => {
+    expect(pickSuggestion([sg('tt1', 'Alpha', 'movie', 2001)], 'movie', 'Yerel')).toBeNull();
+    expect(pickSuggestion([sg('tt1', 'Alpha', 'movie', 2001)], 'movie', 'Alpha')?.imdbId).toBe('tt1');
+  });
+});
+
+describe('resolveRating via IMDb search', () => {
+  it('finds a Turkish title through IMDb suggestions', async () => {
+    const f = fakeFetcher([
+      [/suggestion\/x\/yerel ad\.json/, { d: [{ id: 'tt0000007', l: 'Alpha Bravo', y: 2026, qid: 'movie' }] }],
+      [/meta\/movie\/tt0000007\.json/, { meta: { imdbRating: '6.1' } }],
+    ]);
+    expect(await resolveRating(f, { kind: 'movie', name: 'Yerel Ad 2026' }))
+      .toEqual({ imdbId: 'tt0000007', rating: '6.1' });
+  });
+
+  it('leaves a matched title without a rating blank', async () => {
+    const seen: string[] = [];
+    const f = fakeFetcher([
+      [/suggestion\/x\/yerel ad\.json/, { d: [{ id: 'tt0000007', l: 'Alpha Bravo', y: 2026, qid: 'movie' }] }],
+      [/meta\/movie\/tt0000007\.json/, { meta: {} }],
+    ], seen);
+    expect(await resolveRating(f, { kind: 'movie', name: 'Yerel Ad 2026' })).toBeNull();
+    expect(seen.some((u) => u.indexOf('wikidata') >= 0)).toBe(false);
   });
 });

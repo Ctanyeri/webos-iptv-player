@@ -32,7 +32,7 @@ interface CacheRecord {
 
 export type TextFetcher = (url: string) => Promise<string>;
 
-const STORAGE_KEY = 'iptv_imdb_ratings_v2';
+const STORAGE_KEY = 'iptv_imdb_ratings_v3';
 const HIT_TTL_MS = 30 * 24 * 3600 * 1000;
 const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
 const ERROR_TTL_MS = 20 * 60 * 1000;
@@ -41,6 +41,7 @@ const MAX_CONCURRENT = 2;
 const REQUEST_TIMEOUT_MS = 12000;
 
 const CINEMETA = 'https://v3-cinemeta.strem.io';
+const IMDB_SUGGEST = 'https://v3.sg.media-imdb.com/suggestion/x';
 const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
 const WIKIDATA_SPARQL = 'https://query.wikidata.org/sparql';
 
@@ -220,6 +221,50 @@ export function pickCandidate(cands: Candidate[], title: string, year?: number):
   return exact.length === 1 ? exact[0] : null;
 }
 
+interface ImdbSuggest { d?: Array<{ id?: string; l?: string; y?: number; qid?: string }> }
+
+export interface Suggestion { imdbId: string; label: string; year?: number; type: string }
+
+const TYPES: Record<RatingKind, string[]> = {
+  movie: ['movie', 'tvMovie', 'video'],
+  series: ['tvSeries', 'tvMiniSeries'],
+};
+
+async function imdbSuggestions(fetcher: TextFetcher, title: string): Promise<Suggestion[]> {
+  const body = await getJson<ImdbSuggest>(fetcher,
+    `${IMDB_SUGGEST}/${encodeURIComponent(title.toLocaleLowerCase('tr'))}.json?includeVideos=0`);
+  const out: Suggestion[] = [];
+  for (const x of body?.d ?? []) {
+    const imdbId = /^tt\d+$/.test(x.id ?? '') ? normalizeImdbId(x.id) : '';
+    if (!imdbId) continue;
+    const s: Suggestion = { imdbId, label: x.l ?? '', type: x.qid ?? '' };
+    if (typeof x.y === 'number' && x.y > 1800) s.year = x.y;
+    out.push(s);
+  }
+  return out;
+}
+
+/**
+ * IMDb's own search matches local titles (AKAs) too, so labels rarely equal
+ * the query. Trust only its top results of the right kind and year; failing
+ * that, an exact label of the right year whatever IMDb files it under.
+ */
+export function pickSuggestion(list: Suggestion[], kind: RatingKind, title: string, year?: number): Suggestion | null {
+  const want = fold(title);
+  const exact = list.filter((s) => fold(s.label) === want);
+  if (year === undefined) {
+    const typed = exact.filter((s) => TYPES[kind].indexOf(s.type) >= 0);
+    return typed.length === 1 ? typed[0] : null;
+  }
+  // IMDb lists by popularity: the best known title of that kind and year wins.
+  const top = list.filter((s) => TYPES[kind].indexOf(s.type) >= 0).slice(0, 3);
+  const sameYear = top.filter((s) => s.year === year);
+  if (sameYear.length) return sameYear[0];
+  const exactYear = exact.filter((s) => s.year === year);
+  if (exactYear.length) return exactYear[0];
+  return top.length && top[0].year !== undefined && Math.abs(top[0].year - year) <= 1 ? top[0] : null;
+}
+
 /** Resolves a title to its IMDb id and rating, or null when not matched. */
 export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promise<ImdbRating | null> {
   const tryId = async (imdbId: string): Promise<ImdbRating | null> => {
@@ -236,6 +281,16 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
   const { title, year: nameYear } = cleanTitle(q.name);
   if (title.length < 2) return null;
   const year = q.year ?? nameYear;
+  if (year !== undefined || title.length >= 4) {
+    const s = pickSuggestion(await imdbSuggestions(fetcher, title), q.kind, title, year);
+    if (s) {
+      const other: RatingKind = q.kind === 'movie' ? 'series' : 'movie';
+      const kind = TYPES[q.kind].indexOf(s.type) >= 0 ? q.kind : other;
+      const rating = await cinemetaRating(fetcher, kind, s.imdbId);
+      // A known title with no rating yet stays blank rather than guessed elsewhere.
+      return rating ? { imdbId: s.imdbId, rating } : null;
+    }
+  }
   const searches: Array<() => Promise<Candidate[]>> = [
     () => cinemetaCandidates(fetcher, q.kind, title),
     () => searchCandidates(fetcher, title, 'tr'),
@@ -263,8 +318,11 @@ let fetcher: TextFetcher = (url) => fetchText(url, REQUEST_TIMEOUT_MS);
 
 function load(): Record<string, CacheRecord> {
   if (cache) return cache;
-  // v1 stored network failures as misses; drop it.
-  try { localStorage.removeItem('iptv_imdb_ratings_v1'); } catch { /* storage unavailable */ }
+  // Older versions cached misses that the current search can now match.
+  try {
+    localStorage.removeItem('iptv_imdb_ratings_v1');
+    localStorage.removeItem('iptv_imdb_ratings_v2');
+  } catch { /* storage unavailable */ }
   try {
     cache = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') as Record<string, CacheRecord>;
   } catch {

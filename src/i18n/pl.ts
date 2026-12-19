@@ -522,6 +522,8 @@ export const PL_MESSAGES = {
   'settings.apiKey': 'Klucz API',
   'settings.assrtToken': 'Token API',
   'settings.assrtDescription': 'Assrt.net udostępnia głównie chińskie napisy. Token jest opcjonalny; pozostaw puste pole, aby użyć wspólnego tokenu.',
+  'settings.imdbRatings': 'Oceny IMDb',
+  'settings.omdbDescription': 'Opcjonalny. Uzupełnia oceny IMDb, których brakuje w darmowych źródłach, do 900 zapytań dziennie. Darmowy klucz uzyskasz na omdbapi.com.',
   'settings.ai': 'Funkcje AI',
   'settings.aiIntro': 'Opcjonalne funkcje oparte na wybranym przez Ciebie modelu AI: wyszukiwanie AI; tłumaczenie napisów, opisów audycji oraz opisów filmów i seriali; sugestie AI dotyczące przypisania EPG, kontroli rodzicielskiej i porządkowania kanałów.',
   'settings.aiUse': 'Używaj funkcji AI',

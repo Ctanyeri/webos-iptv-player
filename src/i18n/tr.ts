@@ -504,6 +504,8 @@ export const TR_MESSAGES = {
   'settings.apiKey': 'API anahtarı',
   'settings.assrtToken': 'API belirteci',
   'settings.assrtDescription': 'Assrt.net ağırlıklı olarak Çince altyazı sunar. Belirteç isteğe bağlıdır; ortak belirteci kullanmak için boş bırakın.',
+  'settings.imdbRatings': 'IMDb Puanları',
+  'settings.omdbDescription': 'İsteğe bağlı. Ücretsiz kaynaklarda bulunmayan IMDb puanlarını tamamlar; günde en fazla 900 sorgu yapar. Ücretsiz anahtarı omdbapi.com adresinden alabilirsiniz.',
   'settings.ai': 'Yapay Zeka Özellikleri',
   'settings.aiIntro': 'Seçtiğiniz bir yapay zeka modeliyle çalışan isteğe bağlı özellikler: yapay zeka araması; altyazıların, program bilgilerinin ve film ile dizi özetlerinin çevirisi; EPG eşleştirme, ebeveyn denetimleri ve kanalları toparlama için yapay zeka önerileri.',
   'settings.aiUse': 'Yapay zeka özelliklerini kullan',

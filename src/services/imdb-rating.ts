@@ -56,6 +56,11 @@ const REQUEST_TIMEOUT_MS = 12000;
 
 const CINEMETA = 'https://v3-cinemeta.strem.io';
 const IMDB_SUGGEST = 'https://v3.sg.media-imdb.com/suggestion/x';
+const OMDB = 'https://www.omdbapi.com/';
+const OMDB_KEY_STORAGE = 'iptv_omdb_key';
+const OMDB_BUDGET_STORAGE = 'iptv_omdb_budget';
+// OMDb's free key allows 1000 requests a day; some are left for the user's other uses.
+export const OMDB_DAILY_LIMIT = 900;
 const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
 const WIKIDATA_SPARQL = 'https://query.wikidata.org/sparql';
 
@@ -343,15 +348,113 @@ export function pickSuggestion(list: Suggestion[], kind: RatingKind, title: stri
   return top.length && top[0].year !== undefined && Math.abs(top[0].year - year) <= 1 ? top[0] : null;
 }
 
+// --- OMDb, an optional fallback for ratings the free sources lack -----------
+
+let omdbKey: string | null = null;
+let omdbRefused = false; // the key was rejected; retried once it changes
+
+export function getOmdbKey(): string {
+  if (omdbKey === null) {
+    try {
+      omdbKey = (localStorage.getItem(OMDB_KEY_STORAGE) || '').trim();
+    } catch {
+      omdbKey = '';
+    }
+  }
+  return omdbKey;
+}
+
+/** Saves the key; a new key looks up again every title still without a rating. */
+export function setOmdbKey(key: string): void {
+  const next = key.trim();
+  if (next === getOmdbKey()) return;
+  omdbKey = next;
+  omdbRefused = false;
+  try {
+    if (next) localStorage.setItem(OMDB_KEY_STORAGE, next);
+    else localStorage.removeItem(OMDB_KEY_STORAGE);
+  } catch { /* storage unavailable */ }
+  if (!next) return;
+  const c = load();
+  for (const k of Object.keys(c)) if (!c[k].r) delete c[k];
+  scheduleSave();
+}
+
+function today(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function omdbBudget(): { d: string; n: number } {
+  try {
+    const b = JSON.parse(localStorage.getItem(OMDB_BUDGET_STORAGE) || 'null') as { d?: string; n?: number } | null;
+    if (b && b.d === today() && typeof b.n === 'number') return { d: b.d, n: b.n };
+  } catch { /* fall through */ }
+  return { d: today(), n: 0 };
+}
+
+function spendOmdb(): boolean {
+  const b = omdbBudget();
+  if (b.n >= OMDB_DAILY_LIMIT) return false;
+  b.n++;
+  try { localStorage.setItem(OMDB_BUDGET_STORAGE, JSON.stringify(b)); } catch { /* best effort */ }
+  return true;
+}
+
+function exhaustOmdb(): void {
+  try { localStorage.setItem(OMDB_BUDGET_STORAGE, JSON.stringify({ d: today(), n: OMDB_DAILY_LIMIT })); } catch { /* best effort */ }
+}
+
+interface OmdbTitle {
+  Response?: string; Error?: string; Title?: string; Year?: string; Type?: string; imdbID?: string; imdbRating?: string;
+}
+
+async function omdbGet(fetcher: TextFetcher, params: Record<string, string>): Promise<OmdbTitle | null> {
+  const key = getOmdbKey();
+  if (!key || omdbRefused || !spendOmdb()) return null;
+  const body = await getJson<OmdbTitle>(fetcher, `${OMDB}?${qs({ ...params, apikey: key })}`);
+  if (body?.Response === 'False') {
+    const error = (body.Error ?? '').toLowerCase();
+    if (error.indexOf('limit') >= 0) exhaustOmdb();
+    else if (error.indexOf('invalid api key') >= 0 || error.indexOf('no api key') >= 0) omdbRefused = true;
+    return null;
+  }
+  return body;
+}
+
+function omdbRatingOf(t: OmdbTitle | null, kind: RatingKind): string {
+  if (!t || (t.Type ?? '') !== (kind === 'movie' ? 'movie' : 'series')) return '';
+  const n = Number(t.imdbRating);
+  return n > 0 && n <= 10 ? n.toFixed(1) : '';
+}
+
+/** An exact id's rating from OMDb, when the free sources have none yet. */
+export async function omdbRatingById(fetcher: TextFetcher, kind: RatingKind, imdbId: string): Promise<string> {
+  const t = await omdbGet(fetcher, { i: imdbId });
+  return t && normalizeImdbId(t.imdbID) === imdbId ? omdbRatingOf(t, kind) : '';
+}
+
+/** OMDb's title lookup, trusted only for the same title in the right year. */
+export async function omdbRatingByTitle(
+  fetcher: TextFetcher, kind: RatingKind, title: string, year?: number,
+): Promise<ImdbRating | null> {
+  if (year === undefined) return null;
+  const t = await omdbGet(fetcher, { t: title, y: String(year), type: kind === 'movie' ? 'movie' : 'series' });
+  if (!t || fold(t.Title ?? '') !== fold(title)) return null;
+  const years = (t.Year ?? '').match(/\d{4}/g) ?? [];
+  const start = Number(years[0]);
+  const end = years[1] ? Number(years[1]) : undefined;
+  // A running series ("2018–") has no end year.
+  const fits = kind === 'series'
+    ? year >= start - 1 && (end === undefined || year <= end + 1)
+    : Math.abs(start - year) <= 1;
+  const rating = fits ? omdbRatingOf(t, kind) : '';
+  const imdbId = normalizeImdbId(t.imdbID);
+  return rating && imdbId ? { imdbId, rating } : null;
+}
+
 /** Resolves a title to its IMDb id and rating, or null when not matched. */
 export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promise<ImdbRating | null> {
-  const tryId = async (imdbId: string): Promise<ImdbRating | null> => {
-    if (!imdbId) return null;
-    const rating = await cinemetaRating(fetcher, q.kind, imdbId);
-    return rating ? { imdbId, rating } : null;
-  };
-  const direct = await tryId(normalizeImdbId(q.imdbId));
-  if (direct) return direct;
   // Wikidata rate-limits bursts: when it refuses, the IMDb search still runs,
   // and only a title nothing else matched is retried later.
   let degraded = false;
@@ -364,6 +467,14 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
       return empty;
     }
   };
+  const tryId = async (imdbId: string): Promise<ImdbRating | null> => {
+    if (!imdbId) return null;
+    const rating = await cinemetaRating(fetcher, q.kind, imdbId)
+      || await soft(() => omdbRatingById(fetcher, q.kind, imdbId), '');
+    return rating ? { imdbId, rating } : null;
+  };
+  const direct = await tryId(normalizeImdbId(q.imdbId));
+  if (direct) return direct;
   if (q.tmdbId) {
     const viaTmdb = await tryId(await soft(() => imdbFromTmdb(fetcher, q.kind, q.tmdbId!.trim()), ''));
     if (viaTmdb) return viaTmdb;
@@ -390,7 +501,8 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
     if (s) {
       const other: RatingKind = q.kind === 'movie' ? 'series' : 'movie';
       const kind = TYPES[q.kind].indexOf(s.type) >= 0 ? q.kind : other;
-      const rating = await verifiedRating(fetcher, s.imdbId, kind, [s.label, title]);
+      const rating = await verifiedRating(fetcher, s.imdbId, kind, [s.label, title])
+        || await soft(() => omdbRatingById(fetcher, kind, s!.imdbId), '');
       // A known title with no rating yet stays blank rather than guessed elsewhere.
       return rating ? { imdbId: s.imdbId, rating } : null;
     }
@@ -406,6 +518,8 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
     const hit = pick ? await tryId(pick.imdbId) : null;
     if (hit) return hit;
   }
+  const viaOmdb = await soft(() => omdbRatingByTitle(fetcher, q.kind, title, year), null);
+  if (viaOmdb) return viaOmdb;
   if (q.detail) {
     let d: RatingDetail | null = null;
     try {
@@ -624,6 +738,8 @@ export function resetImdbRatingsForTest(f: TextFetcher): void {
   active = 0;
   backoffMs = 0;
   pausedUntil = 0;
+  omdbKey = null;
+  omdbRefused = false;
   for (const k of Object.keys(inFlight)) delete inFlight[k];
   fetcher = f;
 }

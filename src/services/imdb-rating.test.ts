@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  cachedImdbRating, cleanTitle, detailImdbRating, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating,
+  cachedImdbRating, cleanTitle, detailImdbRating, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating, setOmdbKey,
   type Candidate, type Suggestion, type TextFetcher,
 } from './imdb-rating';
 
@@ -362,5 +362,69 @@ describe('detailImdbRating', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(detailImdbRating(detail, tile)).toBe('8.0');
     expect(cachedImdbRating(tile)).toBe('8.0');
+  });
+});
+
+describe('OMDb fallback', () => {
+  let store: Record<string, string>;
+  beforeEach(() => {
+    store = {};
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => (k in store ? store[k] : null),
+      setItem: (k: string, v: string) => { store[k] = v; },
+      removeItem: (k: string) => { delete store[k]; },
+    });
+    resetImdbRatingsForTest(() => Promise.reject(new Error('unused')));
+    setOmdbKey('k1');
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const suggest = [/suggestion\/x\/alpha\.json/, { d: [{ id: 'tt0000020', l: 'Alpha', y: 2026, qid: 'tvSeries' }] }] as [RegExp, unknown];
+  const noRating = [/meta\/series\/tt0000020\.json/, { meta: { name: 'Alpha' } }] as [RegExp, unknown];
+
+  it('rates a matched title the free sources have no rating for', async () => {
+    const f = fakeFetcher([suggest, noRating,
+      [/omdbapi\.com\/\?i=tt0000020/, { Response: 'True', Title: 'Alpha', Type: 'series', imdbID: 'tt0000020', imdbRating: '7.4' }]]);
+    expect(await resolveRating(f, { kind: 'series', name: 'Alpha', year: 2026 }))
+      .toEqual({ imdbId: 'tt0000020', rating: '7.4' });
+    expect(JSON.parse(store.iptv_omdb_budget!).n).toBe(1);
+  });
+
+  it('ignores an OMDb answer of the other kind', async () => {
+    const f = fakeFetcher([suggest, noRating,
+      [/omdbapi\.com\/\?i=tt0000020/, { Response: 'True', Title: 'Alpha', Type: 'movie', imdbID: 'tt0000020', imdbRating: '7.4' }]]);
+    expect(await resolveRating(f, { kind: 'series', name: 'Alpha', year: 2026 })).toBeNull();
+  });
+
+  it('looks a title up by name only for the same title and year', async () => {
+    const empty = (url: string): Promise<string> => Promise.resolve(JSON.stringify(
+      url.indexOf('suggestion') >= 0 ? { d: [] } : url.indexOf('catalog') >= 0 ? { metas: [] } : { search: [] }));
+    const omdb = (title: string): TextFetcher => (url) => (url.indexOf('omdbapi') >= 0
+      ? Promise.resolve(JSON.stringify({ Response: 'True', Title: title, Year: '2017', Type: 'movie', imdbID: 'tt0000021', imdbRating: '6.0' }))
+      : empty(url));
+    expect(await resolveRating(omdb('Alpha Bravo'), { kind: 'movie', name: 'Alpha Bravo - 2017' }))
+      .toEqual({ imdbId: 'tt0000021', rating: '6.0' });
+    expect(await resolveRating(omdb('Alpha Bravo Charlie'), { kind: 'movie', name: 'Alpha Bravo - 2017' })).toBeNull();
+  });
+
+  it('stops for the day at the daily limit', async () => {
+    store.iptv_omdb_budget = JSON.stringify({ d: `${new Date().getFullYear()}-${new Date().getMonth() + 1}-${new Date().getDate()}`, n: 900 });
+    const seen: string[] = [];
+    await resolveRating(fakeFetcher([suggest, noRating], seen), { kind: 'series', name: 'Alpha', year: 2026 });
+    expect(seen.some((u) => u.indexOf('omdbapi') >= 0)).toBe(false);
+  });
+
+  it('treats a limit answer as the day spent and a rejected key as off', async () => {
+    const seen: string[] = [];
+    await resolveRating(fakeFetcher([suggest, noRating,
+      [/omdbapi/, { Response: 'False', Error: 'Request limit reached!' }]], seen), { kind: 'series', name: 'Alpha', year: 2026 });
+    expect(JSON.parse(store.iptv_omdb_budget!).n).toBe(900);
+
+    delete store.iptv_omdb_budget;
+    await resolveRating(fakeFetcher([suggest, noRating,
+      [/omdbapi/, { Response: 'False', Error: 'Invalid API key!' }]]), { kind: 'series', name: 'Alpha', year: 2026 });
+    const after: string[] = [];
+    await resolveRating(fakeFetcher([suggest, noRating], after), { kind: 'series', name: 'Alpha', year: 2026 });
+    expect(after.some((u) => u.indexOf('omdbapi') >= 0)).toBe(false);
   });
 });

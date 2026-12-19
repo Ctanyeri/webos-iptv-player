@@ -510,6 +510,8 @@ export const FR_MESSAGES = {
   'settings.apiKey': 'Clé API',
   'settings.assrtToken': 'Jeton API',
   'settings.assrtDescription': 'Assrt.net propose principalement des sous-titres chinois. Le jeton est facultatif ; laissez vide pour utiliser le jeton partagé.',
+  'settings.imdbRatings': 'Notes IMDb',
+  'settings.omdbDescription': 'Facultatif. Complète les notes IMDb absentes des sources gratuites, jusqu’à 900 requêtes par jour. Obtenez une clé gratuite sur omdbapi.com.',
   'settings.ai': 'Fonctionnalités IA',
   'settings.aiIntro': 'Fonctionnalités facultatives basées sur le modèle d’IA de votre choix : recherche IA ; traduction des sous-titres, des infos des programmes et des résumés de films et de séries ; suggestions IA pour l’association EPG, le contrôle parental et le rangement des chaînes.',
   'settings.aiUse': 'Utiliser les fonctionnalités IA',

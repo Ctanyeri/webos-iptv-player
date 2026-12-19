@@ -12,6 +12,7 @@ import {
   StorageService,
   XTREAM_CATALOG_REFRESH_HOUR_OPTIONS,
 } from '../services/storage-service';
+import { getOmdbKey, setOmdbKey } from '../services/imdb-rating';
 import { EpgService } from '../services/epg-service';
 import { ChannelCustomizationService } from '../services/channel-customization';
 import { PlaylistService } from '../services/playlist-service';
@@ -1194,6 +1195,17 @@ export class Settings {
                     <label>${t('settings.password')}</label>
                     <input type="password" class="settings-input" data-focusable data-key="os-pass" id="os-pass"
                            value="${os.opensubtitles.password}" placeholder="password">
+                  </div>
+                </div>
+              </div>
+              <div class="settings-section">
+                <h3 class="settings-section-title">${t('settings.imdbRatings')}</h3>
+                <div class="settings-row">
+                  <div class="settings-field wide">
+                    <label><span class="settings-domain">OMDbAPI.com</span> ${t('settings.apiKey')}</label>
+                    <input type="text" class="settings-input" data-focusable data-key="omdb-key" id="omdb-key"
+                           value="${getOmdbKey()}" placeholder="api_key">
+                    <div class="settings-item-hint">${t('settings.omdbDescription')}</div>
                   </div>
                 </div>
               </div>
@@ -3696,6 +3708,8 @@ export class Settings {
         tokenTs: sameCreds ? prevOs.opensubtitles.tokenTs : 0,
       },
     });
+
+    setOmdbKey(osVal('omdb-key'));
 
     StorageService.setLlmConfig(this.aiFormConfig());
     // Turned on here: the first run starts now, as the prompt said.

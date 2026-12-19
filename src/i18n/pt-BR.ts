@@ -510,6 +510,8 @@ export const PT_BR_MESSAGES = {
   'settings.apiKey': 'Chave da API',
   'settings.assrtToken': 'Token da API',
   'settings.assrtDescription': 'O Assrt.net oferece principalmente legendas em chinês. O token é opcional; deixe em branco para usar o token compartilhado.',
+  'settings.imdbRatings': 'Notas do IMDb',
+  'settings.omdbDescription': 'Opcional. Completa as notas do IMDb que faltam nas fontes gratuitas, com até 900 consultas por dia. Obtenha uma chave gratuita em omdbapi.com.',
   'settings.ai': 'Recursos de IA',
   'settings.aiIntro': 'Recursos opcionais com o modelo de IA que você escolher: busca com IA; tradução de legendas, informações dos programas e sinopses de filmes e séries; e sugestões da IA para o mapeamento EPG, o controle parental e a organização dos canais.',
   'settings.aiUse': 'Usar recursos de IA',

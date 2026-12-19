@@ -33,11 +33,15 @@ interface CacheRecord {
 export type TextFetcher = (url: string) => Promise<string>;
 
 const STORAGE_KEY = 'iptv_imdb_ratings_v5';
+const PURGE_KEY = 'iptv_imdb_ratings_v5_purged1';
 const HIT_TTL_MS = 30 * 24 * 3600 * 1000;
 const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
-const ERROR_TTL_MS = 20 * 60 * 1000;
+const ERROR_TTL_MS = 2 * 3600 * 1000;
+const MAX_ATTEMPTS = 3;
+const BACKOFF_START_MS = 10000;
+const BACKOFF_MAX_MS = 5 * 60 * 1000;
 const MAX_RECORDS = 6000;
-const MAX_CONCURRENT = 4;
+const MAX_CONCURRENT = 3;
 const MAX_QUEUE = 800;
 const REQUEST_TIMEOUT_MS = 12000;
 
@@ -339,15 +343,31 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
   };
   const direct = await tryId(normalizeImdbId(q.imdbId));
   if (direct) return direct;
+  // Wikidata rate-limits bursts: when it refuses, the IMDb search still runs,
+  // and only a title nothing else matched is retried later.
+  let degraded = false;
+  const soft = async <R>(task: () => Promise<R>, empty: R): Promise<R> => {
+    try {
+      return await task();
+    } catch (err) {
+      if (!(err instanceof LookupUnavailable)) throw err;
+      degraded = true;
+      return empty;
+    }
+  };
   if (q.tmdbId) {
-    const viaTmdb = await tryId(await imdbFromTmdb(fetcher, q.kind, q.tmdbId.trim()));
+    const viaTmdb = await tryId(await soft(() => imdbFromTmdb(fetcher, q.kind, q.tmdbId!.trim()), ''));
     if (viaTmdb) return viaTmdb;
   }
   const { title, year: nameYear } = cleanTitle(q.name);
   if (title.length < 2) return null;
   const year = q.year ?? nameYear;
+  // The panel's year first, then one written in the name if it differs.
+  const years = nameYear !== undefined && nameYear !== year ? [year, nameYear] : [year];
   if (year !== undefined || title.length >= 4) {
-    let s = pickSuggestion(await imdbSuggestions(fetcher, title), q.kind, title, year);
+    const found = await imdbSuggestions(fetcher, title);
+    let s: Suggestion | null = null;
+    for (const y of years) s = s ?? pickSuggestion(found, q.kind, title, y);
     // A long local title ("Alpha Bravo Cinayeti"): drop trailing words, keeping
     // only results whose title holds every word left.
     const all = title.split(/\s+/);
@@ -368,8 +388,8 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
   }
   const searches: Array<() => Promise<Candidate[]>> = [
     () => cinemetaCandidates(fetcher, q.kind, title),
-    () => searchCandidates(fetcher, title, 'tr'),
-    () => searchCandidates(fetcher, title, 'en'),
+    () => soft(() => searchCandidates(fetcher, title, 'tr'), []),
+    () => soft(() => searchCandidates(fetcher, title, 'en'), []),
   ];
   for (const search of searches) {
     const pick = pickCandidate(await search(), title, year);
@@ -377,6 +397,7 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
     const hit = pick ? await tryId(pick.imdbId) : null;
     if (hit) return hit;
   }
+  if (degraded) throw new LookupUnavailable('wikidata');
   return null;
 }
 
@@ -385,8 +406,12 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
 let cache: Record<string, CacheRecord> | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const inFlight: Record<string, true> = {};
-const queue: Array<{ key: string; q: RatingQuery }> = [];
+const queue: Array<{ key: string; q: RatingQuery; tries?: number }> = [];
 let active = 0;
+// After a refused or failed lookup the queue waits, longer each time in a row.
+let backoffMs = 0;
+let pausedUntil = 0;
+let resumeTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners: Array<() => void> = [];
 let notifyTimer: ReturnType<typeof setTimeout> | null = null;
 let fetcher: TextFetcher = (url) => fetchText(url, REQUEST_TIMEOUT_MS);
@@ -405,6 +430,15 @@ function load(): Record<string, CacheRecord> {
   } catch {
     cache = {};
   }
+  // Once: misses and failures from before the refusal backoff are looked up
+  // again; ratings already found are kept.
+  try {
+    if (!localStorage.getItem(PURGE_KEY)) {
+      for (const k of Object.keys(cache)) if (!cache[k].r) delete cache[k];
+      localStorage.setItem(PURGE_KEY, '1');
+      scheduleSave();
+    }
+  } catch { /* storage unavailable */ }
   return cache;
 }
 
@@ -440,21 +474,37 @@ function fresh(rec: CacheRecord | undefined): boolean {
 }
 
 function pump(): void {
+  const wait = pausedUntil - Date.now();
+  if (wait > 0) {
+    if (!resumeTimer) resumeTimer = setTimeout(() => { resumeTimer = null; pump(); }, wait);
+    return;
+  }
   while (active < MAX_CONCURRENT && queue.length) {
     const job = queue.shift()!;
     active++;
+    let retry = false;
     resolveRating(fetcher, job.q)
       .then((hit) => {
+        backoffMs = 0;
         load()[job.key] = hit ? { i: hit.imdbId, r: hit.rating, t: Date.now() } : { t: Date.now() };
         scheduleSave();
         if (hit) notify();
       })
       .catch(() => {
+        backoffMs = Math.min(backoffMs ? backoffMs * 2 : BACKOFF_START_MS, BACKOFF_MAX_MS);
+        pausedUntil = Date.now() + backoffMs;
+        job.tries = (job.tries ?? 0) + 1;
+        if (job.tries < MAX_ATTEMPTS) {
+          retry = true;
+          queue.unshift(job);
+          return;
+        }
+        log.warn('event=imdb.lookup_unavailable attempts=' + String(job.tries));
         load()[job.key] = { t: Date.now(), e: 1 };
         scheduleSave();
       })
       .then(() => {
-        delete inFlight[job.key];
+        if (!retry) delete inFlight[job.key];
         active--;
         pump();
       });
@@ -523,6 +573,8 @@ export function resetImdbRatingsForTest(f: TextFetcher): void {
   cache = {};
   queue.length = 0;
   active = 0;
+  backoffMs = 0;
+  pausedUntil = 0;
   for (const k of Object.keys(inFlight)) delete inFlight[k];
   fetcher = f;
 }

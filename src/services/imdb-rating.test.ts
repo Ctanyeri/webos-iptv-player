@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  cleanTitle, LookupUnavailable, pickCandidate, pickSuggestion, resolveRating,
+  cleanTitle, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating,
   type Candidate, type Suggestion, type TextFetcher,
 } from './imdb-rating';
 
@@ -248,5 +248,65 @@ describe('resolveRating via IMDb search', () => {
     ], seen);
     expect(await resolveRating(f, { kind: 'movie', name: 'Yerel Ad 2026' })).toBeNull();
     expect(seen.some((u) => u.indexOf('wikidata') >= 0)).toBe(false);
+  });
+});
+
+describe('resolveRating when Wikidata refuses', () => {
+  const refuse = (url: string): boolean => url.indexOf('wikidata') >= 0;
+
+  it('still matches through IMDb search', async () => {
+    const base = fakeFetcher([
+      [/suggestion\/x\/alpha\.json/, { d: [{ id: 'tt0000011', l: 'Alpha', y: 2018, qid: 'movie' }] }],
+      [/meta\/movie\/tt0000011\.json/, { meta: { name: 'Alpha', imdbRating: '6.7' } }],
+    ]);
+    const f: TextFetcher = (url) => (refuse(url)
+      ? Promise.reject(Object.assign(new Error('HTTP 429'), { status: 429 })) : base(url));
+    expect(await resolveRating(f, { kind: 'movie', name: 'Alpha - 2018', tmdbId: '42' }))
+      .toEqual({ imdbId: 'tt0000011', rating: '6.7' });
+  });
+
+  it('retries later only a title nothing else matched', async () => {
+    const f: TextFetcher = (url) => (refuse(url)
+      ? Promise.reject(Object.assign(new Error('HTTP 429'), { status: 429 }))
+      : Promise.resolve(JSON.stringify(url.indexOf('suggestion') >= 0 ? { d: [] } : { metas: [] })));
+    await expect(resolveRating(f, { kind: 'movie', name: 'Alpha - 2018' })).rejects.toBeInstanceOf(LookupUnavailable);
+  });
+});
+
+describe('resolveRating years', () => {
+  it('tries the year in the name when the panel year does not fit', async () => {
+    const f = fakeFetcher([
+      [/suggestion\/x\/alpha\.json/, { d: [{ id: 'tt0000012', l: 'Alpha', y: 2018, qid: 'movie' }] }],
+      [/meta\/movie\/tt0000012\.json/, { meta: { name: 'Alpha', imdbRating: '5.9' } }],
+    ]);
+    expect(await resolveRating(f, { kind: 'movie', name: 'Alpha - 2018', year: 2024 }))
+      .toEqual({ imdbId: 'tt0000012', rating: '5.9' });
+  });
+});
+
+describe('rating queue', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('backs off after a refusal and retries instead of caching a failure', async () => {
+    vi.useFakeTimers();
+    let refusing = true;
+    const ok = fakeFetcher([
+      [/suggestion\/x\/alpha\.json/, { d: [{ id: 'tt0000013', l: 'Alpha', y: 2018, qid: 'movie' }] }],
+      [/meta\/movie\/tt0000013\.json/, { meta: { name: 'Alpha', imdbRating: '7.3' } }],
+    ]);
+    const calls: string[] = [];
+    resetImdbRatingsForTest((url) => {
+      calls.push(url);
+      return refusing ? Promise.reject(Object.assign(new Error('HTTP 503'), { status: 503 })) : ok(url);
+    });
+    const q = { kind: 'movie' as const, name: 'Alpha - 2018' };
+    expect(imdbRatingFor(q)).toBe('');
+    await vi.advanceTimersByTimeAsync(100);
+    const refused = calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls.length).toBe(refused); // waiting, not hammering
+    refusing = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(imdbRatingFor(q)).toBe('7.3');
   });
 });

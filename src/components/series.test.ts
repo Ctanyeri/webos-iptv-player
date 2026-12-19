@@ -60,6 +60,15 @@ vi.mock('../services/vod-translation', () => ({ translateVods: llmMock.translate
 vi.mock('../services/xtream-catalog', () => catalogMock);
 vi.mock('../services/storage-service', () => ({ StorageService: storageMock }));
 vi.mock('./toast', () => ({ showToast: toastMock.showToast }));
+// IMDb ratings by title, read only for series lookups; no network.
+const { imdbMock } = vi.hoisted(() => ({ imdbMock: { ratings: {} as Record<string, string> } }));
+vi.mock('../services/imdb-rating', async (importActual) => ({
+  ...await importActual<typeof import('../services/imdb-rating')>(),
+  imdbRatingFor: () => '',
+  onImdbRatings: () => () => undefined,
+  prefetchImdbRatings: () => 0,
+  cachedImdbRating: (q: { kind: string; name: string }) => (q.kind === 'series' ? imdbMock.ratings[q.name] ?? '' : ''),
+}));
 
 import { Series } from './series';
 import { Focus } from '../navigation/focus-scope';
@@ -169,6 +178,21 @@ describe('Series browse + grid', () => {
       '[data-rail-key="cat:1"] .catalog-tile',
     )).map(el => el.dataset.itemId)).toEqual(['s10', 's2', 's1']);
     expect(container.querySelector('[data-sort-direction="desc"]')?.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('sorts series by their IMDb rating, unrated last', async () => {
+    imdbMock.ratings = { 'Title 1': '7.1', 'Title 10': '8.6' };
+    storageMock.getCatalogSort.mockReturnValue({ by: 'rating', direction: 'desc' });
+    await openWith(undefined, [
+      { ...series('s1', 'Title 1'), rating: '2' },
+      { ...series('s2', 'Title 2'), rating: '9' },
+      { ...series('s10', 'Title 10'), rating: '1' },
+    ]);
+    const order = (): Array<string | undefined> => Array.from(container.querySelectorAll<HTMLElement>(
+      '[data-rail-key="cat:1"] .catalog-tile',
+    )).map(el => el.dataset.itemId);
+    expect(order()).toEqual(['s10', 's1', 's2']);
+    imdbMock.ratings = {};
   });
 
   it('writes series direction changes without changing movie preferences', async () => {

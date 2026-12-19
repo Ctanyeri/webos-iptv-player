@@ -4,6 +4,7 @@ import { cleanUrl, html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
+import { imdbRatingFor, type RatingQuery } from '../services/imdb-rating';
 import { loadSeriesCategories, loadSeriesInfo } from '../services/xtream-catalog';
 import { seriesCategory } from '../services/category-source';
 import { xtreamEpisodeUrl, type XtreamCredentials } from '../utils/xtream-url';
@@ -86,6 +87,9 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
   protected itemPoster(s: SeriesItem): string { return s.poster; }
   protected itemBackdrop(s: SeriesItem): string { return s.backdrop ?? ''; }
   protected itemCategoryId(s: SeriesItem): string { return s.categoryId; }
+  protected itemRatingQuery(s: SeriesItem): RatingQuery {
+    return { kind: 'series', name: s.name, year: s.year, tmdbId: s.tmdbId };
+  }
   protected clearDetail(): void {
     this.detailController?.abort();
     this.detailController = null;
@@ -663,7 +667,11 @@ export class Series extends CatalogView<SeriesCategory, SeriesItem> {
     const mins = info && info.episodeRunTimeMins > 0
       ? t('catalog.minutes', { count: info.episodeRunTimeMins })
       : '';
-    const meta = [year, mins, info?.genre, info?.rating || series.rating]
+    const imdb = imdbRatingFor({
+      kind: 'series', name: series.name, year: info?.year || series.year,
+      imdbId: info?.imdbId, tmdbId: info?.tmdbId || series.tmdbId,
+    });
+    const meta = [year, mins, info?.genre, imdb ? `IMDb ${imdb}` : info?.rating || series.rating]
       .filter((value) => !!value);
     if (episodes !== this.episodeSource) {
       this.episodeSource = episodes;

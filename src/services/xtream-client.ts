@@ -129,6 +129,8 @@ function addCatalogMetadata(item: VodItem | SeriesItem, source: Record<string, u
     const backdrop = firstBackdrop(source.backdrop_path);
     if (backdrop) item.backdrop = backdrop;
   }
+  const tmdbId = firstNonEmptyString(source.tmdb, source.tmdb_id).trim();
+  if (/^\d+$/.test(tmdbId)) item.tmdbId = tmdbId;
 }
 
 function firstNonEmptyString(...values: unknown[]): string {

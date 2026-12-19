@@ -648,3 +648,27 @@ button.detail-icon-btn.focused { box-shadow: none; }
   font-size: 22px;
   line-height: 1.4;
 }
+
+/* IMDb rating on a poster, bottom left. */
+.catalog-imdb-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 0 8px 0 0;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 26px;
+  white-space: nowrap;
+}
+.catalog-imdb-badge b {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 6px 0 0 6px;
+  background: #f5c518;
+  color: #000;
+  font-weight: 800;
+}

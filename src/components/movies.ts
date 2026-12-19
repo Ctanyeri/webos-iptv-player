@@ -4,6 +4,7 @@ import { html, raw, Safe } from '../utils/dom';
 import { morph } from '../utils/morph';
 import { runtimeMinutes } from '../utils/time';
 import { StorageService } from '../services/storage-service';
+import { imdbRatingFor, type RatingQuery } from '../services/imdb-rating';
 import { loadVodCategories, loadVodInfo } from '../services/xtream-catalog';
 import { movieCategory } from '../services/category-source';
 import { xtreamVodUrl } from '../utils/xtream-url';
@@ -44,6 +45,9 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
   protected itemPoster(v: VodItem): string { return v.poster; }
   protected itemBackdrop(v: VodItem): string { return v.backdrop ?? ''; }
   protected itemCategoryId(v: VodItem): string { return v.categoryId; }
+  protected itemRatingQuery(v: VodItem): RatingQuery {
+    return { kind: 'movie', name: v.name, year: v.year, tmdbId: v.tmdbId };
+  }
   protected clearDetail(): void {
     this.detailController?.abort();
     this.detailController = null;
@@ -311,7 +315,11 @@ export class Movies extends CatalogView<VodCategory, VodItem> {
     const mins = info && info.durationSecs > 0
       ? t('catalog.minutes', { count: runtimeMinutes(info.durationSecs) })
       : '';
-    const meta = [year, mins, info?.genre, vod.rating].filter((s) => !!s);
+    const imdb = imdbRatingFor({
+      kind: 'movie', name: vod.name, year: info?.year || vod.year,
+      imdbId: info?.imdbId, tmdbId: info?.tmdbId || vod.tmdbId,
+    });
+    const meta = [year, mins, info?.genre, imdb ? `IMDb ${imdb}` : vod.rating].filter((s) => !!s);
     const watchlisted = StorageService.isWatchlisted(a.id, 'vod', vod.streamId);
     const watched = this.watchedIds.has(vod.streamId);
     const hidden = this.hiddenIds.has(vod.streamId);

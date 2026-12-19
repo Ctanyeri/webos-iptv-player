@@ -1,0 +1,322 @@
+// IMDb ratings for Movies & Series tiles, without an API key.
+// Resolution order: the panel's IMDb id → its TMDB id mapped through Wikidata
+// → a Wikidata label search (Turkish, then English) on the cleaned title and
+// year. The rating itself comes from Cinemeta, which mirrors IMDb's ratings.
+// A title that cannot be matched with confidence gets no rating.
+import { fetchText } from '../utils/fetch-helper';
+import { createLogger } from '../utils/logger';
+
+const log = createLogger('ImdbRating');
+
+export type RatingKind = 'movie' | 'series';
+
+export interface RatingQuery {
+  kind: RatingKind;
+  name: string;
+  year?: number;
+  imdbId?: string;
+  tmdbId?: string;
+}
+
+export interface ImdbRating {
+  imdbId: string;
+  rating: string;
+}
+
+interface CacheRecord {
+  i?: string; // IMDb id, absent when no match
+  r?: string; // rating
+  t: number; // fetched at (ms)
+}
+
+export type TextFetcher = (url: string) => Promise<string>;
+
+const STORAGE_KEY = 'iptv_imdb_ratings_v1';
+const HIT_TTL_MS = 30 * 24 * 3600 * 1000;
+const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
+const MAX_RECORDS = 6000;
+const MAX_CONCURRENT = 2;
+const REQUEST_TIMEOUT_MS = 12000;
+
+const CINEMETA = 'https://v3-cinemeta.strem.io';
+const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
+const WIKIDATA_SPARQL = 'https://query.wikidata.org/sparql';
+
+// --- Title cleaning ---------------------------------------------------------
+
+const TAG_WORDS = [
+  '4k', 'uhd', 'fhd', 'hd', 'sd', 'hdr', 'hevc', 'h265', 'h264', 'x265', 'x264',
+  '1080p', '720p', '2160p', 'multi', 'vip', 'new', 'yeni',
+  'altyazili', 'altyazılı', 'altyazi', 'altyazı', 'dublaj', 'dublajli', 'dublajlı',
+  'tr', 'en', 'eng', 'tur', 'turkce', 'türkçe', 'sub', 'dub', 'subbed', 'dubbed',
+];
+
+function isTagToken(token: string): boolean {
+  return TAG_WORDS.indexOf(token.toLocaleLowerCase('tr').replace(/[^a-z0-9çğıöşü]/g, '')) >= 0;
+}
+
+/** Strips panel prefixes and quality/language tags; captures a release year. */
+export function cleanTitle(raw: string): { title: string; year?: number } {
+  let s = ` ${raw} `.replace(/[\u00a0\t]/g, ' ');
+  let year: number | undefined;
+  const take = (y: string): void => {
+    const n = Number(y);
+    if (n >= 1900 && n <= 2100 && year === undefined) year = n;
+  };
+  // "(2023)", "[2023]", "- 2023" at the end.
+  s = s.replace(/[([]\s*((?:19|20)\d{2})\s*[)\]]/g, (_m, y: string) => { take(y); return ' '; });
+  s = s.replace(/\s[-–]\s*((?:19|20)\d{2})\s*$/, (_m, y: string) => { take(y); return ' '; });
+  // Bracketed tags: "[TR]", "(Altyazılı)", "{4K}".
+  s = s.replace(/[[({][^\])}]{0,24}[\])}]/g, (m) => {
+    const inner = m.slice(1, -1).trim();
+    return inner.split(/[\s/|,+-]+/).every((w) => !w || isTagToken(w)) ? ' ' : m;
+  });
+  // A leading "TR |", "TR:", "|TR|", "4K -" prefix, possibly repeated.
+  let prev = '';
+  while (prev !== s) {
+    prev = s;
+    s = s.replace(/^\s*[|:]?\s*([^\s|:–-]{1,12})\s*[|:–-]\s*/, (m, w: string) => (isTagToken(w) ? ' ' : m));
+  }
+  // Trailing tag words and a bare trailing year.
+  const words = s.trim().split(/\s+/);
+  while (words.length > 1) {
+    const last = words[words.length - 1].replace(/[|:–-]+$/g, '');
+    if (!last) { words.pop(); continue; }
+    if (isTagToken(last)) { words.pop(); continue; }
+    if (/^(?:19|20)\d{2}$/.test(last) && words.length > 1) { take(last); words.pop(); continue; }
+    break;
+  }
+  const title = words.join(' ').replace(/\s*[|:–-]\s*$/, '').replace(/\s+/g, ' ').trim();
+  return year === undefined ? { title } : { title, year };
+}
+
+function normalizeImdbId(id: string | undefined): string {
+  const digits = (id ?? '').trim().replace(/^tt/i, '');
+  return /^\d{5,10}$/.test(digits) ? `tt${digits}` : '';
+}
+
+function cacheKey(q: RatingQuery): string {
+  const imdb = normalizeImdbId(q.imdbId);
+  if (imdb) return `${q.kind}:i:${imdb}`;
+  const { title, year } = cleanTitle(q.name);
+  return `${q.kind}:n:${title.toLocaleLowerCase('tr')}:${q.year ?? year ?? ''}`;
+}
+
+// --- Remote lookups ---------------------------------------------------------
+
+function qs(params: Record<string, string>): string {
+  return Object.keys(params).map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`).join('&');
+}
+
+async function getJson<T>(fetcher: TextFetcher, url: string): Promise<T | null> {
+  try {
+    return JSON.parse(await fetcher(url)) as T;
+  } catch {
+    return null;
+  }
+}
+
+interface CinemetaMeta { meta?: { id?: string; imdbRating?: string; name?: string; year?: string } | null }
+
+export async function cinemetaRating(fetcher: TextFetcher, kind: RatingKind, imdbId: string): Promise<string> {
+  const body = await getJson<CinemetaMeta>(fetcher, `${CINEMETA}/meta/${kind}/${imdbId}.json`);
+  const rating = body?.meta?.imdbRating ?? '';
+  const n = Number(rating);
+  return rating && n > 0 && n <= 10 ? n.toFixed(1) : '';
+}
+
+interface SparqlResult { results?: { bindings?: Array<Record<string, { value: string } | undefined>> } }
+
+function sparql(fetcher: TextFetcher, query: string): Promise<SparqlResult | null> {
+  return getJson<SparqlResult>(fetcher, `${WIKIDATA_SPARQL}?${qs({ query, format: 'json' })}`);
+}
+
+async function imdbFromTmdb(fetcher: TextFetcher, kind: RatingKind, tmdbId: string): Promise<string> {
+  if (!/^\d{1,9}$/.test(tmdbId)) return '';
+  const prop = kind === 'movie' ? 'P4947' : 'P4983';
+  const body = await sparql(fetcher, `SELECT ?imdb WHERE { ?i wdt:${prop} "${tmdbId}". ?i wdt:P345 ?imdb. }`);
+  const ids = (body?.results?.bindings ?? []).map((b) => normalizeImdbId(b.imdb?.value)).filter(Boolean);
+  return ids.length === 1 ? ids[0] : '';
+}
+
+interface SearchHit { id: string; label?: string; match?: { text?: string } }
+interface WbSearch { search?: SearchHit[] }
+
+export interface Candidate { qid: string; imdbId: string; year?: number; label: string; matched?: string }
+
+async function searchCandidates(fetcher: TextFetcher, title: string, language: string): Promise<Candidate[]> {
+  const found = await getJson<WbSearch>(fetcher, `${WIKIDATA_API}?${qs({
+    action: 'wbsearchentities', search: title, language, uselang: language,
+    type: 'item', limit: '8', format: 'json', origin: '*',
+  })}`);
+  const hits = (found?.search ?? []).filter((h) => /^Q\d+$/.test(h.id));
+  if (!hits.length) return [];
+  const values = hits.map((h) => `wd:${h.id}`).join(' ');
+  const body = await sparql(fetcher,
+    `SELECT ?item ?imdb (MIN(YEAR(?d)) AS ?y) WHERE { VALUES ?item { ${values} } `
+    + `?item wdt:P345 ?imdb. FILTER(STRSTARTS(?imdb, "tt")) OPTIONAL { ?item wdt:P577|wdt:P580 ?d. } } GROUP BY ?item ?imdb`);
+  const byQid: Record<string, Candidate> = {};
+  for (const b of body?.results?.bindings ?? []) {
+    const qid = (b.item?.value ?? '').replace(/^.*\//, '');
+    const imdbId = normalizeImdbId(b.imdb?.value);
+    if (!qid || !imdbId || byQid[qid]) continue;
+    const y = Number(b.y?.value);
+    const hit = hits.find((h) => h.id === qid);
+    const base: Candidate = { qid, imdbId, label: hit?.label ?? '', matched: hit?.match?.text ?? '' };
+    if (y > 0) base.year = y;
+    byQid[qid] = base;
+  }
+  // Keep Wikidata's relevance order.
+  return hits.map((h) => byQid[h.id]).filter((c): c is Candidate => !!c);
+}
+
+function fold(s: string): string {
+  return s.toLocaleLowerCase('tr').replace(/[^0-9a-zçğıöşüâîû]+/g, ' ').trim();
+}
+
+/** Picks the candidate a title and year identify, or nothing when ambiguous. */
+export function pickCandidate(cands: Candidate[], title: string, year?: number): Candidate | null {
+  const want = fold(title);
+  const exact = cands.filter((c) => fold(c.label) === want || fold(c.matched ?? '') === want);
+  if (year !== undefined) {
+    const near = (c: Candidate): boolean => c.year !== undefined && Math.abs(c.year - year) <= 1;
+    const dated = exact.filter(near);
+    if (dated.length) return dated[0];
+    // A loose label match is trusted only when it is the sole title of that year.
+    const loose = exact.length ? [] : cands.filter(near);
+    return loose.length === 1 ? loose[0] : null;
+  }
+  // Without a year only an unambiguous exact label is trusted.
+  return exact.length === 1 ? exact[0] : null;
+}
+
+/** Resolves a title to its IMDb id and rating, or null when not matched. */
+export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promise<ImdbRating | null> {
+  const tryId = async (imdbId: string): Promise<ImdbRating | null> => {
+    if (!imdbId) return null;
+    const rating = await cinemetaRating(fetcher, q.kind, imdbId);
+    return rating ? { imdbId, rating } : null;
+  };
+  const direct = await tryId(normalizeImdbId(q.imdbId));
+  if (direct) return direct;
+  if (q.tmdbId) {
+    const viaTmdb = await tryId(await imdbFromTmdb(fetcher, q.kind, q.tmdbId.trim()));
+    if (viaTmdb) return viaTmdb;
+  }
+  const { title, year: nameYear } = cleanTitle(q.name);
+  if (title.length < 2) return null;
+  const year = q.year ?? nameYear;
+  for (const language of ['tr', 'en']) {
+    const pick = pickCandidate(await searchCandidates(fetcher, title, language), title, year);
+    // Cinemeta answers only for the right kind, which rejects a film matched as a series.
+    const hit = pick ? await tryId(pick.imdbId) : null;
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// --- Cache and queue --------------------------------------------------------
+
+let cache: Record<string, CacheRecord> | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+const inFlight: Record<string, true> = {};
+const queue: Array<{ key: string; q: RatingQuery }> = [];
+let active = 0;
+const listeners: Array<() => void> = [];
+let notifyTimer: ReturnType<typeof setTimeout> | null = null;
+let fetcher: TextFetcher = (url) => fetchText(url, REQUEST_TIMEOUT_MS);
+
+function load(): Record<string, CacheRecord> {
+  if (cache) return cache;
+  try {
+    cache = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') as Record<string, CacheRecord>;
+  } catch {
+    cache = {};
+  }
+  return cache;
+}
+
+function scheduleSave(): void {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    const c = load();
+    const keys = Object.keys(c);
+    if (keys.length > MAX_RECORDS) {
+      keys.sort((a, b) => c[a].t - c[b].t);
+      for (const k of keys.slice(0, keys.length - MAX_RECORDS)) delete c[k];
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(c));
+    } catch {
+      log.warn('event=imdb.cache_save_failed');
+    }
+  }, 2000);
+}
+
+function notify(): void {
+  if (notifyTimer) return;
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null;
+    for (const fn of listeners.slice()) fn();
+  }, 400);
+}
+
+function fresh(rec: CacheRecord | undefined): boolean {
+  if (!rec) return false;
+  return Date.now() - rec.t < (rec.r ? HIT_TTL_MS : MISS_TTL_MS);
+}
+
+function pump(): void {
+  while (active < MAX_CONCURRENT && queue.length) {
+    const job = queue.shift()!;
+    active++;
+    resolveRating(fetcher, job.q)
+      .then((hit) => {
+        load()[job.key] = hit ? { i: hit.imdbId, r: hit.rating, t: Date.now() } : { t: Date.now() };
+        scheduleSave();
+        if (hit) notify();
+      })
+      .catch(() => undefined)
+      .then(() => {
+        delete inFlight[job.key];
+        active--;
+        pump();
+      });
+  }
+}
+
+/** The cached rating, queuing a lookup when there is none yet. */
+export function imdbRatingFor(q: RatingQuery): string {
+  if (!q.name && !q.imdbId) return '';
+  const key = cacheKey(q);
+  const rec = load()[key];
+  if (fresh(rec)) return rec!.r ?? '';
+  if (!inFlight[key]) {
+    inFlight[key] = true;
+    // Newest requests first: those are the tiles on screen.
+    queue.unshift({ key, q });
+    if (queue.length > 200) {
+      for (const dropped of queue.splice(200)) delete inFlight[dropped.key];
+    }
+    pump();
+  }
+  return rec?.r ?? '';
+}
+
+export function onImdbRatings(fn: () => void): () => void {
+  listeners.push(fn);
+  return () => {
+    const i = listeners.indexOf(fn);
+    if (i >= 0) listeners.splice(i, 1);
+  };
+}
+
+/** Test seam. */
+export function resetImdbRatingsForTest(f: TextFetcher): void {
+  cache = {};
+  queue.length = 0;
+  active = 0;
+  for (const k of Object.keys(inFlight)) delete inFlight[k];
+  fetcher = f;
+}

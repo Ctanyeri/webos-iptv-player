@@ -40,6 +40,7 @@ import { VirtualGrid } from '../utils/virtual-grid';
 import { VirtualList } from '../utils/virtual-list';
 import { VirtualScrollGuard } from '../utils/virtual-scroll';
 import { createLogger } from '../utils/logger';
+import { imdbRatingFor, onImdbRatings, type RatingQuery } from '../services/imdb-rating';
 import {
   defaultSortDirection, isCatalogSort,
   type CatalogSort, type CatalogSortDirection, type CatalogSortPreference,
@@ -322,6 +323,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       return el;
     };
     this.layers = { browse: layer('browse'), grid: layer('grid'), detail: layer('detail') };
+    onImdbRatings(() => this.refreshRatings());
     this.nav = new SpatialNav(container, (el) => this.onFocusChanged(el), { follow: false });
     this.nav.setRestrict(this.layers.browse);
     this.clearPrompt = new ConfirmationPrompt(`prompt.${this.scopeName()}.collection` as const);
@@ -1874,6 +1876,25 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
     return on;
   }
 
+  // The IMDb rating query for a tile; sections without ratings return null.
+  protected itemRatingQuery(_item: I): RatingQuery | null { return null; }
+
+  protected imdbBadge(item: I): Safe | '' {
+    const q = this.itemRatingQuery(item);
+    const rating = q ? imdbRatingFor(q) : '';
+    return rating
+      ? html`<span class="catalog-imdb-badge"><b>IMDb</b>${rating}</span>`
+      : '';
+  }
+
+  // Ratings arrive in the background: repaint what is on screen.
+  private refreshRatings(): void {
+    if (!this.container.offsetParent || !this.layer().querySelector('.catalog-view')) return;
+    if (this.mode === 'browse') this.renderBrowse(false);
+    else if (this.mode === 'grid') this.renderGrid(false, false, false);
+    else if (this.mode === 'detail') this.renderDetail(false);
+  }
+
   protected watchedBadge(id: string): Safe | '' {
     return this.watchedIds.has(id)
       ? html`<span class="catalog-watched-badge" title="${t('catalog.watched')}">${raw(CHECK_ICON)}</span>`
@@ -2311,7 +2332,7 @@ export abstract class CatalogView<C extends { id: string; name: string }, I exte
       <div class="catalog-tile" ${raw(managing ? '' : 'data-focusable')} data-key="i:${cat}:${id}"
            data-item-id="${id}" data-category-id="${cat}">
         <div class="catalog-poster-wrap">${this.posterCell(this.itemName(item), this.itemPoster(item))}${
-          this.itemLockBadge(cat, id)}${this.watchedBadge(id)}${overlay}</div>
+          this.itemLockBadge(cat, id)}${this.watchedBadge(id)}${this.imdbBadge(item)}${overlay}</div>
         <div class="catalog-tile-name">${this.itemName(item)}</div>
       </div>
     `;

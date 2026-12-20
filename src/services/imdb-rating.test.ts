@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  cachedImdbRating, cleanTitle, datasetRating, detailImdbRating, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating, setImdbDatasetUrl, setOmdbKey,
+  cachedImdbRating, cleanTitle, imdbQueueState, prefetchImdbRatings, datasetRating, detailImdbRating, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating, setImdbDatasetUrl, setOmdbKey,
   type Candidate, type Suggestion, type TextFetcher,
 } from './imdb-rating';
 
@@ -538,5 +538,60 @@ describe('rating queue with Cinemeta timing out', () => {
     imdbRatingFor(bravo);
     await vi.advanceTimersByTimeAsync(50);
     expect(imdbRatingFor(bravo)).toBe('7.1');
+  });
+});
+
+describe('rating queue priority', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('moves a title on screen ahead of a category prefetch', async () => {
+    vi.useFakeTimers();
+    const order: string[] = [];
+    resetImdbRatingsForTest((url) => {
+      const m = /suggestion\/x\/([^.]+)\.json/.exec(decodeURIComponent(url));
+      if (m) order.push(m[1]);
+      return new Promise((resolve) => setTimeout(() => resolve(JSON.stringify({ d: [] })), 1000));
+    });
+    const names = Array.from({ length: 40 }, (_, i) => `title ${i}`);
+    prefetchImdbRatings(names.map((name) => ({ kind: 'movie' as const, name: `${name} - 2020` })));
+    await vi.advanceTimersByTimeAsync(10);
+    imdbRatingFor({ kind: 'movie', name: 'title 39 - 2020' });
+    // Each lookup here takes several one-second steps; the first six were already running.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(order.indexOf('title 39')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('title 39')).toBeLessThan(12);
+  });
+});
+
+describe('rating queue watchdog', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('frees the slot of a lookup that never settles', async () => {
+    vi.useFakeTimers();
+    resetImdbRatingsForTest((url) => {
+      if (/hang/.test(decodeURIComponent(url))) return new Promise(() => undefined);
+      if (/suggestion\/x\/alpha\.json/.test(decodeURIComponent(url))) {
+        return Promise.resolve(JSON.stringify({ d: [{ id: 'tt0000050', l: 'Alpha', y: 2020, qid: 'movie' }] }));
+      }
+      if (url.indexOf('tt0000050') >= 0) return Promise.resolve(JSON.stringify({ meta: { name: 'Alpha', imdbRating: '6.9' } }));
+      return Promise.resolve(JSON.stringify({ d: [], metas: [], search: [] }));
+    });
+    for (let i = 0; i < 6; i++) imdbRatingFor({ kind: 'movie', name: `hang ${i} - 2020` });
+    const alpha = { kind: 'movie' as const, name: 'Alpha - 2020' };
+    prefetchImdbRatings([alpha]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(imdbQueueState().active).toBe(6);
+    expect(cachedImdbRating(alpha)).toBe('');
+    await vi.advanceTimersByTimeAsync(46_000);
+    expect(cachedImdbRating(alpha)).toBe('6.9');
+  });
+
+  it('does not ask the panel for detail records in a prefetch', async () => {
+    vi.useFakeTimers();
+    resetImdbRatingsForTest(() => Promise.resolve(JSON.stringify({ d: [], metas: [], search: [] })));
+    let asked = 0;
+    prefetchImdbRatings([{ kind: 'movie', name: 'Yerel - 2020', detail: () => { asked++; return Promise.resolve(null); } }]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(asked).toBe(0);
   });
 });

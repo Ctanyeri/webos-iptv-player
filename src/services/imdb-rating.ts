@@ -598,7 +598,12 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
   if (q.detail) {
     let d: RatingDetail | null = null;
     try {
-      d = await q.detail();
+      let detailTimer: ReturnType<typeof setTimeout> | undefined;
+      d = await Promise.race([
+        q.detail(),
+        new Promise<null>((resolve) => { detailTimer = setTimeout(() => resolve(null), DETAIL_TIMEOUT_MS); }),
+      ]);
+      clearTimeout(detailTimer);
     } catch {
       d = null;
     }
@@ -627,6 +632,27 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const inFlight: Record<string, true> = {};
 const queue: Array<{ key: string; q: RatingQuery; tries?: number }> = [];
 let active = 0;
+let done = 0;
+const runningSince: Record<string, number> = {};
+const JOB_TIMEOUT_MS = 45000;
+const DETAIL_TIMEOUT_MS = 10000;
+
+/** Diagnostics: the queue as it stands, read from the TV's inspector. */
+export function imdbQueueState(): Record<string, unknown> {
+  const now = Date.now();
+  return {
+    active,
+    queued: queue.length,
+    done,
+    pausedForSec: Math.max(0, Math.round((pausedUntil - now) / 1000)),
+    backoffSec: Math.round(backoffMs / 1000),
+    running: Object.keys(runningSince).map((k) => `${k} ${Math.round((now - runningSince[k]) / 1000)}s`),
+    next: queue.slice(0, 5).map((job) => job.key),
+  };
+}
+if (typeof window !== 'undefined') {
+  (window as unknown as { __imdbRatings?: () => Record<string, unknown> }).__imdbRatings = imdbQueueState;
+}
 // After a refused or failed lookup the queue waits, longer each time in a row.
 let backoffMs = 0;
 let pausedUntil = 0;
@@ -702,7 +728,14 @@ function pump(): void {
     const job = queue.shift()!;
     active++;
     let retry = false;
-    resolveRating(fetcher, job.q)
+    const started = Date.now();
+    runningSince[job.key] = started;
+    // A lookup that never settles must not hold its slot.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new PartialLookup('timeout')), JOB_TIMEOUT_MS);
+    });
+    Promise.race([resolveRating(fetcher, job.q), deadline])
       .then((hit) => {
         backoffMs = 0;
         load()[job.key] = hit ? { i: hit.imdbId, r: hit.rating, t: Date.now() } : { t: Date.now() };
@@ -727,9 +760,13 @@ function pump(): void {
         load()[job.key] = { t: Date.now(), e: 1 };
         scheduleSave();
       })
+      .then(() => undefined, () => undefined)
       .then(() => {
+        clearTimeout(timer);
+        delete runningSince[job.key];
         if (!retry) delete inFlight[job.key];
         active--;
+        done++;
         pump();
       });
   }
@@ -746,15 +783,24 @@ export function imdbRatingFor(q: RatingQuery): string {
   const key = cacheKey(q);
   const rec = load()[key];
   if (fresh(rec)) return rec!.r ?? '';
-  if (!inFlight[key]) {
-    inFlight[key] = true;
-    // Newest requests first: those are the tiles on screen.
-    queue.unshift({ key, q: refreshQuery(q, rec) });
-    if (queue.length > MAX_QUEUE) {
-      for (const dropped of queue.splice(MAX_QUEUE)) delete inFlight[dropped.key];
+  // Newest requests first: those are the tiles on screen. A title already
+  // waiting behind a category prefetch moves to the front.
+  if (inFlight[key]) {
+    const at = queue.findIndex((job) => job.key === key);
+    if (at >= 0) {
+      const job = queue.splice(at, 1)[0];
+      // The tile's query may carry what a prefetch left out (its detail record).
+      job.q = refreshQuery(q, rec);
+      queue.unshift(job);
     }
-    pump();
+    return rec?.r ?? '';
   }
+  inFlight[key] = true;
+  queue.unshift({ key, q: refreshQuery(q, rec) });
+  if (queue.length > MAX_QUEUE) {
+    for (const dropped of queue.splice(MAX_QUEUE)) delete inFlight[dropped.key];
+  }
+  pump();
   return rec?.r ?? '';
 }
 
@@ -794,7 +840,10 @@ export function prefetchImdbRatings(qs: RatingQuery[]): number {
     pending++;
     if (inFlight[key] || queue.length >= MAX_QUEUE) continue;
     inFlight[key] = true;
-    queue.push({ key, q: refreshQuery(q, c[key]) });
+    // A prefetch never asks the panel for detail records; a tile on screen may.
+    const bare: RatingQuery = { ...q };
+    delete bare.detail;
+    queue.push({ key, q: refreshQuery(bare, c[key]) });
   }
   pump();
   return pending;
@@ -821,6 +870,8 @@ export function resetImdbRatingsForTest(f: TextFetcher): void {
   cache = {};
   queue.length = 0;
   active = 0;
+  done = 0;
+  for (const k of Object.keys(runningSince)) delete runningSince[k];
   backoffMs = 0;
   pausedUntil = 0;
   omdbKey = null;

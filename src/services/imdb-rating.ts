@@ -356,7 +356,13 @@ export function pickSuggestion(list: Suggestion[], kind: RatingKind, title: stri
   }
   // IMDb lists by popularity: the best known title of that kind and year wins.
   const top = typed.slice(0, 3);
-  const sameYear = top.filter((s) => s.year === year);
+  let sameYear = top.filter((s) => s.year === year);
+  if (kind === 'movie') {
+    // A cinema film first; a TV film or video only under its exact title.
+    const films = sameYear.filter((s) => s.type === 'movie');
+    if (films.length) return films[0];
+    sameYear = sameYear.filter((s) => fold(s.label) === want);
+  }
   if (sameYear.length) return sameYear[0];
   if (kind === 'series') {
     const running = top.filter((s) => inRun(s, year));
@@ -364,7 +370,9 @@ export function pickSuggestion(list: Suggestion[], kind: RatingKind, title: stri
   }
   const exactYear = exact.filter((s) => s.year === year);
   if (exactYear.length) return exactYear[0];
-  return top.length && top[0].year !== undefined && Math.abs(top[0].year - year) <= 1 ? top[0] : null;
+  const near = top.length && top[0].year !== undefined && Math.abs(top[0].year - year) <= 1 ? top[0] : null;
+  if (near && kind === 'movie' && near.type !== 'movie' && fold(near.label) !== want) return null;
+  return near;
 }
 
 // --- IMDb's own daily ratings, prepared by a home server ---------------------

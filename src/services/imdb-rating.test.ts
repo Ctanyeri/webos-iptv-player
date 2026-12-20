@@ -684,3 +684,13 @@ describe('prepared catalog ratings', () => {
     expect(seen.some((u) => u.indexOf('suggestion') >= 0)).toBe(true);
   });
 });
+
+describe('pickSuggestion film types', () => {
+  const sg = (id: string, label: string, type: string, year: number): Suggestion => ({ imdbId: id, label, type, year });
+
+  it('takes a TV film for a local title only when no cinema film fits', () => {
+    expect(pickSuggestion([sg('tt1', 'Alpha', 'tvMovie', 2017), sg('tt2', 'Bravo', 'movie', 2017)], 'movie', 'Yerel', 2017)?.imdbId).toBe('tt2');
+    expect(pickSuggestion([sg('tt1', 'Alpha', 'tvMovie', 2017)], 'movie', 'Yerel', 2017)).toBeNull();
+    expect(pickSuggestion([sg('tt1', 'Alpha', 'tvMovie', 2017)], 'movie', 'Alpha', 2017)?.imdbId).toBe('tt1');
+  });
+});

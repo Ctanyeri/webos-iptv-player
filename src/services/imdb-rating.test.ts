@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  cachedImdbRating, cleanTitle, imdbQueueState, prefetchImdbRatings, datasetRating, detailImdbRating, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating, setImdbDatasetUrl, setOmdbKey,
+  cachedImdbRating, catalogRatingQuery, cleanTitle, imdbQueueState, prefetchImdbRatings, datasetRating, detailImdbRating, imdbRatingFor, LookupUnavailable, pickCandidate, pickSuggestion, resetImdbRatingsForTest, resolveRating, setImdbDatasetUrl, setOmdbKey,
   type Candidate, type Suggestion, type TextFetcher,
 } from './imdb-rating';
 
@@ -12,7 +12,8 @@ describe('cleanTitle', () => {
     ['Alpha Bravo (Altyazılı) FHD', 'Alpha Bravo', undefined],
     ['TR: Alpha Bravo TR Dublaj', 'Alpha Bravo', undefined],
     ['|TR| Çalgı Çengi İkimiz [2017]', 'Çalgı Çengi İkimiz', 2017],
-    ['Alpha 2049', 'Alpha', 2049],
+    ['Alpha 2049', 'Alpha 2049', undefined],
+    ['Alpha 2049 (2017)', 'Alpha 2049', 2017],
     ['Alpha: Bravo Charlie', 'Alpha: Bravo Charlie', undefined],
     ['1917', '1917', undefined],
   ])('%s', (raw, title, year) => {
@@ -637,5 +638,49 @@ describe('rating queue stray failures', () => {
     expect(imdbQueueState().pausedForSec).toBe(0);
     expect(imdbRatingFor(alpha)).toBe('6.2');
     expect((imdbQueueState().recentErrors as string[])[0]).toMatch(/v3\.sg\.media-imdb\.com HTTP 502$/);
+  });
+});
+
+describe('prepared catalog ratings', () => {
+  let store: Record<string, string>;
+  beforeEach(() => {
+    store = {};
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => (k in store ? store[k] : null),
+      setItem: (k: string, v: string) => { store[k] = v; },
+      removeItem: (k: string) => { delete store[k]; },
+    });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it('serves a catalog item from the server\'s list without a lookup', async () => {
+    vi.useFakeTimers();
+    const seen: string[] = [];
+    resetImdbRatingsForTest(fakeFetcher([[/host\/imdb\/catalog\.json/, { v: { 10: 73 }, s: { 7: 81 } }]], seen));
+    setImdbDatasetUrl('http://host/imdb/');
+    const movie = catalogRatingQuery('vod', { name: 'Yerel Ad', streamId: '10' });
+    const series = catalogRatingQuery('series', { name: 'Yerel Dizi', seriesId: '7' });
+    imdbRatingFor(movie);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(imdbRatingFor(movie)).toBe('7.3');
+    expect(cachedImdbRating(series)).toBe('8.1');
+    expect(seen.every((u) => u.indexOf('catalog.json') >= 0)).toBe(true);
+    expect(prefetchImdbRatings([movie, series])).toBe(0);
+  });
+
+  it('looks up a title the list does not have', async () => {
+    vi.useFakeTimers();
+    const seen: string[] = [];
+    resetImdbRatingsForTest(fakeFetcher([[/host\/imdb\/catalog\.json/, { v: {}, s: {} }]], seen));
+    setImdbDatasetUrl('http://host/imdb/');
+    const q = catalogRatingQuery('vod', { name: 'Alpha - 2020', streamId: '11' });
+    imdbRatingFor(q);
+    await vi.advanceTimersByTimeAsync(100);
+    // Waiting for the list, the tile did not look itself up yet.
+    expect(seen.some((u) => u.indexOf('suggestion') >= 0)).toBe(false);
+    // The list arrived without it: the repaint that follows looks it up.
+    imdbRatingFor(q);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seen.some((u) => u.indexOf('suggestion') >= 0)).toBe(true);
   });
 });

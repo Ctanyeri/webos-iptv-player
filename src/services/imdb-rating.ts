@@ -19,6 +19,8 @@ export interface RatingDetail {
 
 export interface RatingQuery {
   kind: RatingKind;
+  // The catalog item ("v:<stream id>" or "s:<series id>"), for a server's prepared ratings.
+  ref?: string;
   name: string;
   year?: number;
   imdbId?: string;
@@ -94,7 +96,8 @@ export function cleanTitle(raw: string): { title: string; year?: number } {
   let year: number | undefined;
   const take = (y: string): void => {
     const n = Number(y);
-    if (n >= 1900 && n <= 2100 && year === undefined) year = n;
+    // "Alpha 2049": a year past the next one is part of the title.
+    if (n >= 1900 && n <= new Date().getFullYear() + 2 && year === undefined) year = n;
   };
   // "(2023)", "[2023]", "- 2023" at the end.
   s = s.replace(/[([]\s*((?:19|20)\d{2})\s*[)\]]/g, (_m, y: string) => { take(y); return ' '; });
@@ -118,7 +121,7 @@ export function cleanTitle(raw: string): { title: string; year?: number } {
     const last = words[words.length - 1].replace(/[|:–-]+$/g, '');
     if (!last) { words.pop(); continue; }
     if (isTagToken(last)) { words.pop(); continue; }
-    if (/^(?:19|20)\d{2}$/.test(last) && words.length > 1) { take(last); words.pop(); continue; }
+    if (/^(?:19|20)\d{2}$/.test(last) && Number(last) <= new Date().getFullYear() + 2) { take(last); words.pop(); continue; }
     break;
   }
   const title = words.join(' ').replace(/\s*[|:–-]\s*$/, '').replace(/\s+/g, ' ').trim();
@@ -395,6 +398,8 @@ export function setImdbDatasetUrl(url: string): void {
   if (next === getImdbDatasetUrl()) return;
   datasetUrl = next;
   shards.clear();
+  prepared = null;
+  preparedAt = 0;
   try {
     if (next) localStorage.setItem(DATASET_URL_STORAGE, next);
     else localStorage.removeItem(DATASET_URL_STORAGE);
@@ -425,6 +430,49 @@ export async function datasetRating(fetcher: TextFetcher, imdbId: string): Promi
   const digits = imdbId.replace(/^tt0*/, '') || '0';
   const shard = await shardOf(fetcher, Number(digits) % DATASET_SHARDS);
   const value = shard ? shard[digits] : undefined;
+  return typeof value === 'number' && value >= 1 && value <= 100 ? (value / 10).toFixed(1) : '';
+}
+
+// --- Ratings a server prepared for the whole catalog -------------------------
+// <base>catalog.json: {"v": {stream id: rating * 10}, "s": {series id: rating * 10}},
+// matched on the server against IMDb's datasets. A title found there needs no lookup.
+
+const PREPARED_TTL_MS = 6 * 3600 * 1000;
+let prepared: { v: Record<string, number>; s: Record<string, number> } | null = null;
+let preparedAt = 0;
+let preparedLoading = false;
+
+function loadPrepared(): void {
+  const base = getImdbDatasetUrl();
+  if (!base || preparedLoading || Date.now() - preparedAt < PREPARED_TTL_MS) return;
+  preparedLoading = true;
+  preparedAt = Date.now();
+  getJson<{ v?: Record<string, number>; s?: Record<string, number> }>(fetcher, `${base}catalog.json`)
+    .then((data) => {
+      if (data && (data.v || data.s)) {
+        prepared = { v: data.v ?? {}, s: data.s ?? {} };
+        notify();
+      }
+    })
+    .catch(() => { preparedAt = Date.now() - PREPARED_TTL_MS + 60000; })
+    .then(() => {
+      preparedLoading = false;
+      // Tiles that waited for the list look themselves up now if it lacks them.
+      notify();
+    });
+}
+
+// While the first list is on its way, a catalog item waits for it rather than looking itself up.
+function preparedPending(q: RatingQuery): boolean {
+  return !!q.ref && !prepared && preparedLoading;
+}
+
+/** The server's prepared rating for a catalog item, '' when it has none. */
+export function preparedRating(q: RatingQuery): string {
+  loadPrepared();
+  if (!prepared || !q.ref) return '';
+  const [kind, id] = [q.ref.charAt(0), q.ref.slice(2)];
+  const value = kind === 'v' ? prepared.v[id] : kind === 's' ? prepared.s[id] : undefined;
   return typeof value === 'number' && value >= 1 && value <= 100 ? (value / 10).toFixed(1) : '';
 }
 
@@ -567,9 +615,11 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
   }
   const { title, year: nameYear } = cleanTitle(q.name);
   if (title.length < 2) return null;
-  const year = q.year ?? nameYear;
+  // The year written in the name first: a panel's own year field is
+  // sometimes the year the title was added.
+  const year = nameYear ?? q.year;
   // The panel's year first, then one written in the name if it differs.
-  const years = nameYear !== undefined && nameYear !== year ? [year, nameYear] : [year];
+  const years = q.year !== undefined && q.year !== year ? [year, q.year] : [year];
   if (year !== undefined || title.length >= 4) {
     const found = await imdbSuggestions(fetcher, title);
     let s: Suggestion | null = null;
@@ -811,10 +861,13 @@ function refreshQuery(q: RatingQuery, rec: CacheRecord | undefined): RatingQuery
 
 /** The cached rating, queuing a lookup when there is none yet. */
 export function imdbRatingFor(q: RatingQuery): string {
+  const ready = preparedRating(q);
+  if (ready) return ready;
   if (!q.name && !q.imdbId) return '';
   const key = cacheKey(q);
   const rec = load()[key];
   if (fresh(rec)) return rec!.r ?? '';
+  if (preparedPending(q)) return rec?.r ?? '';
   // Newest requests first: those are the tiles on screen. A title already
   // waiting behind a category prefetch moves to the front.
   if (inFlight[key]) {
@@ -857,6 +910,8 @@ export function detailImdbRating(detail: RatingQuery, tile: RatingQuery): string
 
 /** The cached rating only, without queuing a lookup. */
 export function cachedImdbRating(q: RatingQuery): string {
+  const ready = preparedRating(q);
+  if (ready) return ready;
   if (!q.name && !q.imdbId) return '';
   return load()[cacheKey(q)]?.r ?? '';
 }
@@ -867,6 +922,7 @@ export function prefetchImdbRatings(qs: RatingQuery[]): number {
   let pending = 0;
   for (const q of qs) {
     if (!q.name && !q.imdbId) continue;
+    if (preparedRating(q) || preparedPending(q)) continue;
     const key = cacheKey(q);
     if (fresh(c[key])) continue;
     pending++;
@@ -884,9 +940,12 @@ export function prefetchImdbRatings(qs: RatingQuery[]): number {
 /** The query a catalog item's tile uses, so sorting reads the same cache entry. */
 export function catalogRatingQuery(
   kind: 'vod' | 'series',
-  item: { name: string; year?: number; tmdbId?: string },
+  item: { name: string; year?: number; tmdbId?: string; streamId?: string; seriesId?: string },
 ): RatingQuery {
-  return { kind: kind === 'vod' ? 'movie' : 'series', name: item.name, year: item.year, tmdbId: item.tmdbId };
+  const id = kind === 'vod' ? item.streamId : item.seriesId;
+  const q: RatingQuery = { kind: kind === 'vod' ? 'movie' : 'series', name: item.name, year: item.year, tmdbId: item.tmdbId };
+  if (id) q.ref = `${kind === 'vod' ? 'v' : 's'}:${id}`;
+  return q;
 }
 
 export function onImdbRatings(fn: () => void): () => void {
@@ -912,6 +971,9 @@ export function resetImdbRatingsForTest(f: TextFetcher): void {
   omdbRefused = false;
   datasetUrl = null;
   shards.clear();
+  prepared = null;
+  preparedAt = 0;
+  preparedLoading = false;
   for (const k of Object.keys(inFlight)) delete inFlight[k];
   fetcher = f;
 }

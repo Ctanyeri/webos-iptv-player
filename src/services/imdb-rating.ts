@@ -446,7 +446,7 @@ export async function datasetRating(fetcher: TextFetcher, imdbId: string): Promi
 // matched on the server against IMDb's datasets. A title found there needs no lookup.
 
 const PREPARED_TTL_MS = 6 * 3600 * 1000;
-let prepared: { v: Record<string, number>; s: Record<string, number> } | null = null;
+let prepared: { v: Record<string, number>; s: Record<string, number>; full: boolean } | null = null;
 let preparedAt = 0;
 let preparedLoading = false;
 
@@ -455,10 +455,10 @@ function loadPrepared(): void {
   if (!base || preparedLoading || Date.now() - preparedAt < PREPARED_TTL_MS) return;
   preparedLoading = true;
   preparedAt = Date.now();
-  getJson<{ v?: Record<string, number>; s?: Record<string, number> }>(fetcher, `${base}catalog.json`)
+  getJson<{ v?: Record<string, number>; s?: Record<string, number>; full?: number }>(fetcher, `${base}catalog.json`)
     .then((data) => {
       if (data && (data.v || data.s)) {
-        prepared = { v: data.v ?? {}, s: data.s ?? {} };
+        prepared = { v: data.v ?? {}, s: data.s ?? {}, full: data.full === 1 };
         notify();
       }
     })
@@ -473,6 +473,13 @@ function loadPrepared(): void {
 // While the first list is on its way, a catalog item waits for it rather than looking itself up.
 function preparedPending(q: RatingQuery): boolean {
   return !!q.ref && !prepared && preparedLoading;
+}
+
+// A complete list ("full") is the only source for catalog items: the server
+// verified every match, and a title it left blank stays blank rather than
+// being guessed on the TV.
+function preparedOwns(q: RatingQuery): boolean {
+  return !!q.ref && !!prepared && prepared.full;
 }
 
 /** The server's prepared rating for a catalog item, '' when it has none. */
@@ -870,7 +877,7 @@ function refreshQuery(q: RatingQuery, rec: CacheRecord | undefined): RatingQuery
 /** The cached rating, queuing a lookup when there is none yet. */
 export function imdbRatingFor(q: RatingQuery): string {
   const ready = preparedRating(q);
-  if (ready) return ready;
+  if (ready || preparedOwns(q)) return ready;
   if (!q.name && !q.imdbId) return '';
   const key = cacheKey(q);
   const rec = load()[key];
@@ -902,6 +909,7 @@ export function imdbRatingFor(q: RatingQuery): string {
  * is also kept under the tile's query, so the title's tile shows it too.
  */
 export function detailImdbRating(detail: RatingQuery, tile: RatingQuery): string {
+  if (preparedOwns(tile)) return preparedRating(tile);
   const rating = imdbRatingFor(detail);
   if (rating) {
     const c = load();
@@ -919,7 +927,7 @@ export function detailImdbRating(detail: RatingQuery, tile: RatingQuery): string
 /** The cached rating only, without queuing a lookup. */
 export function cachedImdbRating(q: RatingQuery): string {
   const ready = preparedRating(q);
-  if (ready) return ready;
+  if (ready || preparedOwns(q)) return ready;
   if (!q.name && !q.imdbId) return '';
   return load()[cacheKey(q)]?.r ?? '';
 }
@@ -930,7 +938,7 @@ export function prefetchImdbRatings(qs: RatingQuery[]): number {
   let pending = 0;
   for (const q of qs) {
     if (!q.name && !q.imdbId) continue;
-    if (preparedRating(q) || preparedPending(q)) continue;
+    if (preparedRating(q) || preparedPending(q) || preparedOwns(q)) continue;
     const key = cacheKey(q);
     if (fresh(c[key])) continue;
     pending++;

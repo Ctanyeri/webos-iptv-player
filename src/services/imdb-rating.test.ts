@@ -683,6 +683,25 @@ describe('prepared catalog ratings', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(seen.some((u) => u.indexOf('suggestion') >= 0)).toBe(true);
   });
+
+  it('leaves a title blank when a complete list has no rating for it', async () => {
+    vi.useFakeTimers();
+    const seen: string[] = [];
+    resetImdbRatingsForTest(fakeFetcher([[/host\/imdb\/catalog\.json/, { v: { 10: 73 }, s: {}, full: 1 }]], seen));
+    setImdbDatasetUrl('http://host/imdb/');
+    const q = catalogRatingQuery('vod', { name: 'Alpha - 2020', streamId: '11' });
+    const rated = catalogRatingQuery('vod', { name: 'Bravo - 2020', streamId: '10' });
+    imdbRatingFor(q);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(imdbRatingFor(q)).toBe('');
+    expect(prefetchImdbRatings([q])).toBe(0);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seen.some((u) => u.indexOf('suggestion') >= 0)).toBe(false);
+    // A detail record's own ids do not override the list either.
+    expect(detailImdbRating({ kind: 'movie', name: 'Alpha', imdbId: 'tt0000070' }, q)).toBe('');
+    expect(detailImdbRating({ kind: 'movie', name: 'Bravo', imdbId: 'tt0000071' }, rated)).toBe('7.3');
+    expect(seen.some((u) => u.indexOf('tt00000') >= 0)).toBe(false);
+  });
 });
 
 describe('pickSuggestion film types', () => {

@@ -608,10 +608,34 @@ describe('rating queue backoff', () => {
     for (let i = 0; i < 6; i++) imdbRatingFor({ kind: 'movie', name: `title ${i} - 2020` });
     await vi.advanceTimersByTimeAsync(100);
     const state = imdbQueueState();
-    expect(state.backoffSec).toBe(10);
+    expect(state.backoffSec).toBe(2);
     failing = false;
-    await vi.advanceTimersByTimeAsync(11_000);
+    // A failed title is retried after 15 seconds.
+    await vi.advanceTimersByTimeAsync(16_000);
     expect(imdbQueueState().queued).toBe(0);
     expect(imdbQueueState().backoffSec).toBe(0);
+  });
+});
+
+describe('rating queue stray failures', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('does not pause the queue for one failing title', async () => {
+    vi.useFakeTimers();
+    resetImdbRatingsForTest((url) => {
+      const u = decodeURIComponent(url);
+      if (/suggestion\/x\/broken/.test(u)) return Promise.reject(Object.assign(new Error('HTTP 502'), { status: 502 }));
+      if (/suggestion\/x\/alpha\.json/.test(u)) return Promise.resolve(JSON.stringify({ d: [{ id: 'tt0000060', l: 'Alpha', y: 2020, qid: 'movie' }] }));
+      if (u.indexOf('tt0000060') >= 0) return Promise.resolve(JSON.stringify({ meta: { name: 'Alpha', imdbRating: '6.2' } }));
+      return Promise.resolve(JSON.stringify({ d: [], metas: [], search: [] }));
+    });
+    imdbRatingFor({ kind: 'movie', name: 'broken - 2020' });
+    await vi.advanceTimersByTimeAsync(50);
+    const alpha = { kind: 'movie' as const, name: 'Alpha - 2020' };
+    imdbRatingFor(alpha);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(imdbQueueState().pausedForSec).toBe(0);
+    expect(imdbRatingFor(alpha)).toBe('6.2');
+    expect((imdbQueueState().recentErrors as string[])[0]).toMatch(/v3\.sg\.media-imdb\.com HTTP 502$/);
   });
 });

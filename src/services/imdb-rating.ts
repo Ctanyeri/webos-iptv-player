@@ -48,8 +48,8 @@ const HIT_TTL_MS = 3 * 24 * 3600 * 1000;
 const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
 const ERROR_TTL_MS = 2 * 3600 * 1000;
 const MAX_ATTEMPTS = 3;
-const BACKOFF_START_MS = 10000;
-const BACKOFF_MAX_MS = 60 * 1000;
+const BACKOFF_START_MS = 2000;
+const BACKOFF_MAX_MS = 10 * 1000;
 const MAX_RECORDS = 25000;
 const MAX_CONCURRENT = 6;
 const MAX_QUEUE = 3500;
@@ -150,12 +150,24 @@ export class LookupUnavailable extends Error {}
 export class PartialLookup extends LookupUnavailable {}
 
 // A 404 or an unreadable body is an answer (no data); anything else is not.
+// The last few failed requests, for diagnostics: host, status or code, time. No query strings.
+const recentErrors: string[] = [];
+
+function noteError(url: string, err: unknown): void {
+  const host = (/^https?:\/\/([^/?#]+)/.exec(url) ?? [])[1] ?? '?';
+  const e = err as { status?: number; code?: string } | null;
+  const what = e?.status ? `HTTP ${e.status}` : e?.code ?? (err instanceof Error ? err.name : 'error');
+  recentErrors.push(`${new Date().toISOString().slice(11, 19)} ${host} ${what}`);
+  if (recentErrors.length > 8) recentErrors.shift();
+}
+
 async function getJson<T>(fetcher: TextFetcher, url: string): Promise<T | null> {
   let text: string;
   try {
     text = await fetcher(url);
   } catch (err) {
     if ((err as { status?: number } | null)?.status === 404) return null;
+    noteError(url, err);
     throw new LookupUnavailable(String(err));
   }
   try {
@@ -630,9 +642,12 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
 let cache: Record<string, CacheRecord> | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const inFlight: Record<string, true> = {};
-const queue: Array<{ key: string; q: RatingQuery; tries?: number }> = [];
+const queue: Array<{ key: string; q: RatingQuery; tries?: number; notBefore?: number }> = [];
+const RETRY_DELAY_MS = 15000;
 let active = 0;
 let done = 0;
+let failuresInRow = 0;
+const OUTAGE_FAILURES = 3;
 const runningSince: Record<string, number> = {};
 const JOB_TIMEOUT_MS = 45000;
 const DETAIL_TIMEOUT_MS = 10000;
@@ -648,6 +663,8 @@ export function imdbQueueState(): Record<string, unknown> {
     backoffSec: Math.round(backoffMs / 1000),
     running: Object.keys(runningSince).map((k) => `${k} ${Math.round((now - runningSince[k]) / 1000)}s`),
     next: queue.slice(0, 5).map((job) => job.key),
+    failuresInRow,
+    recentErrors: recentErrors.slice(),
   };
 }
 if (typeof window !== 'undefined') {
@@ -725,7 +742,15 @@ function pump(): void {
     return;
   }
   while (active < MAX_CONCURRENT && queue.length) {
-    const job = queue.shift()!;
+    // A title that just failed waits its turn; the next ready one goes first.
+    const now = Date.now();
+    const at = queue.findIndex((j) => !j.notBefore || j.notBefore <= now);
+    if (at < 0) {
+      const soonest = Math.min(...queue.map((j) => j.notBefore ?? now));
+      if (!resumeTimer) resumeTimer = setTimeout(() => { resumeTimer = null; pump(); }, Math.max(50, soonest - now));
+      return;
+    }
+    const job = queue.splice(at, 1)[0];
     active++;
     let retry = false;
     const started = Date.now();
@@ -738,6 +763,7 @@ function pump(): void {
     Promise.race([resolveRating(fetcher, job.q), deadline])
       .then((hit) => {
         backoffMs = 0;
+        failuresInRow = 0;
         load()[job.key] = hit ? { i: hit.imdbId, r: hit.rating, t: Date.now() } : { t: Date.now() };
         scheduleSave();
         if (hit) notify();
@@ -748,15 +774,18 @@ function pump(): void {
           scheduleSave();
           return;
         }
-        // Lookups running together fail together: one outage grows the pause once.
-        if (Date.now() >= pausedUntil) {
+        // A stray failure only sends its title to the back of the queue; several
+        // in a row mean an outage, which pauses lookups (growing once per outage).
+        failuresInRow++;
+        if (failuresInRow >= OUTAGE_FAILURES && Date.now() >= pausedUntil) {
           backoffMs = Math.min(backoffMs ? backoffMs * 2 : BACKOFF_START_MS, BACKOFF_MAX_MS);
           pausedUntil = Date.now() + backoffMs;
         }
         job.tries = (job.tries ?? 0) + 1;
         if (job.tries < MAX_ATTEMPTS) {
           retry = true;
-          queue.unshift(job);
+          job.notBefore = Date.now() + RETRY_DELAY_MS;
+          queue.push(job);
           return;
         }
         log.warn('event=imdb.lookup_unavailable attempts=' + String(job.tries));
@@ -874,6 +903,8 @@ export function resetImdbRatingsForTest(f: TextFetcher): void {
   queue.length = 0;
   active = 0;
   done = 0;
+  failuresInRow = 0;
+  recentErrors.length = 0;
   for (const k of Object.keys(runningSince)) delete runningSince[k];
   backoffMs = 0;
   pausedUntil = 0;

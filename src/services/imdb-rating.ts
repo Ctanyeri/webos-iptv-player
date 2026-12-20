@@ -51,7 +51,7 @@ const MAX_ATTEMPTS = 3;
 const BACKOFF_START_MS = 10000;
 const BACKOFF_MAX_MS = 5 * 60 * 1000;
 const MAX_RECORDS = 25000;
-const MAX_CONCURRENT = 3;
+const MAX_CONCURRENT = 6;
 const MAX_QUEUE = 3500;
 const REQUEST_TIMEOUT_MS = 12000;
 
@@ -145,6 +145,9 @@ function qs(params: Record<string, string>): string {
 
 /** A lookup that could not finish: rate limits, timeouts, server errors. */
 export class LookupUnavailable extends Error {}
+
+/** Only Wikidata refused, and nothing else matched: retry this title later, without pausing the queue. */
+export class PartialLookup extends LookupUnavailable {}
 
 // A 404 or an unreadable body is an answer (no data); anything else is not.
 async function getJson<T>(fetcher: TextFetcher, url: string): Promise<T | null> {
@@ -612,7 +615,7 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
       }
     }
   }
-  if (degraded) throw new LookupUnavailable('wikidata');
+  if (degraded) throw new PartialLookup('wikidata');
   return null;
 }
 
@@ -705,7 +708,12 @@ function pump(): void {
         scheduleSave();
         if (hit) notify();
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (err instanceof PartialLookup) {
+          load()[job.key] = { t: Date.now(), e: 1 };
+          scheduleSave();
+          return;
+        }
         backoffMs = Math.min(backoffMs ? backoffMs * 2 : BACKOFF_START_MS, BACKOFF_MAX_MS);
         pausedUntil = Date.now() + backoffMs;
         job.tries = (job.tries ?? 0) + 1;

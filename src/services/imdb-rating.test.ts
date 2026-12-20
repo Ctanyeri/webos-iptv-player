@@ -495,3 +495,26 @@ describe('IMDb daily dataset', () => {
     expect(seen.some((u) => u.indexOf('suggestion') >= 0)).toBe(false);
   });
 });
+
+describe('rating queue with Wikidata refusing', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('keeps serving other titles when only Wikidata refuses one', async () => {
+    vi.useFakeTimers();
+    resetImdbRatingsForTest((url) => {
+      if (url.indexOf('wikidata') >= 0) return Promise.reject(Object.assign(new Error('HTTP 429'), { status: 429 }));
+      if (/suggestion\/x\/alpha\.json/.test(decodeURIComponent(url))) {
+        return Promise.resolve(JSON.stringify({ d: [{ id: 'tt0000040', l: 'Alpha', y: 2020, qid: 'movie' }] }));
+      }
+      if (url.indexOf('tt0000040') >= 0) return Promise.resolve(JSON.stringify({ meta: { name: 'Alpha', imdbRating: '6.4' } }));
+      return Promise.resolve(JSON.stringify(url.indexOf('suggestion') >= 0 ? { d: [] } : { metas: [] }));
+    });
+    const missing = { kind: 'movie' as const, name: 'Yerel Ad - 2020' };
+    const found = { kind: 'movie' as const, name: 'Alpha - 2020' };
+    imdbRatingFor(missing);
+    await vi.advanceTimersByTimeAsync(50);
+    imdbRatingFor(found);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(imdbRatingFor(found)).toBe('6.4');
+  });
+});

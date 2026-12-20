@@ -146,7 +146,7 @@ function qs(params: Record<string, string>): string {
 /** A lookup that could not finish: rate limits, timeouts, server errors. */
 export class LookupUnavailable extends Error {}
 
-/** Only Wikidata refused, and nothing else matched: retry this title later, without pausing the queue. */
+/** Only a secondary source failed, and nothing else matched: retry this title later, without pausing the queue. */
 export class PartialLookup extends LookupUnavailable {}
 
 // A 404 or an unreadable body is an answer (no data); anything else is not.
@@ -523,8 +523,9 @@ export async function omdbRatingByTitle(
 
 /** Resolves a title to its IMDb id and rating, or null when not matched. */
 export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promise<ImdbRating | null> {
-  // Wikidata rate-limits bursts: when it refuses, the IMDb search still runs,
-  // and only a title nothing else matched is retried later.
+  // Wikidata and Cinemeta refuse or time out under load: when they do, the
+  // other sources still run, and only a title nothing else matched is retried
+  // later. IMDb's search is the one source whose failure pauses the queue.
   let degraded = false;
   const soft = async <R>(task: () => Promise<R>, empty: R): Promise<R> => {
     try {
@@ -541,7 +542,7 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
     if (!imdbId) return null;
     const current = await datasetRating(fetcher, imdbId);
     if (current && typed) return { imdbId, rating: current };
-    const meta = await cinemetaMeta(fetcher, q.kind, imdbId);
+    const meta = await soft(() => cinemetaMeta(fetcher, q.kind, imdbId), { name: '', rating: '' });
     const rating = (meta.name ? current : '') || meta.rating
       || await soft(() => omdbRatingById(fetcher, q.kind, imdbId), '');
     return rating ? { imdbId, rating } : null;
@@ -575,14 +576,14 @@ export async function resolveRating(fetcher: TextFetcher, q: RatingQuery): Promi
       const other: RatingKind = q.kind === 'movie' ? 'series' : 'movie';
       const kind = TYPES[q.kind].indexOf(s.type) >= 0 ? q.kind : other;
       const rating = await datasetRating(fetcher, s.imdbId)
-        || await verifiedRating(fetcher, s.imdbId, kind, [s.label, title])
+        || await soft(() => verifiedRating(fetcher, s!.imdbId, kind, [s!.label, title]), '')
         || await soft(() => omdbRatingById(fetcher, kind, s!.imdbId), '');
       // A known title with no rating yet stays blank rather than guessed elsewhere.
       return rating ? { imdbId: s.imdbId, rating } : null;
     }
   }
   const searches: Array<() => Promise<Candidate[]>> = [
-    () => cinemetaCandidates(fetcher, q.kind, title),
+    () => soft(() => cinemetaCandidates(fetcher, q.kind, title), []),
     () => soft(() => searchCandidates(fetcher, title, 'tr'), []),
     () => soft(() => searchCandidates(fetcher, title, 'en'), []),
   ];

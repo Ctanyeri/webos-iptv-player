@@ -518,3 +518,25 @@ describe('rating queue with Wikidata refusing', () => {
     expect(imdbRatingFor(found)).toBe('6.4');
   });
 });
+
+describe('rating queue with Cinemeta timing out', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('keeps serving other titles when Cinemeta fails for one', async () => {
+    vi.useFakeTimers();
+    resetImdbRatingsForTest((url) => {
+      const u = decodeURIComponent(url);
+      if (/suggestion\/x\/alpha\.json/.test(u)) return Promise.resolve(JSON.stringify({ d: [{ id: 'tt0000041', l: 'Alpha', y: 2020, qid: 'movie' }] }));
+      if (/suggestion\/x\/bravo\.json/.test(u)) return Promise.resolve(JSON.stringify({ d: [{ id: 'tt0000042', l: 'Bravo', y: 2020, qid: 'movie' }] }));
+      if (u.indexOf('tt0000041') >= 0) return Promise.reject(Object.assign(new Error('HTTP 504'), { status: 504 }));
+      if (u.indexOf('tt0000042') >= 0) return Promise.resolve(JSON.stringify({ meta: { name: 'Bravo', imdbRating: '7.1' } }));
+      return Promise.resolve(JSON.stringify(u.indexOf('suggestion') >= 0 ? { d: [] } : { metas: [], search: [] }));
+    });
+    imdbRatingFor({ kind: 'movie', name: 'Alpha - 2020' });
+    await vi.advanceTimersByTimeAsync(50);
+    const bravo = { kind: 'movie' as const, name: 'Bravo - 2020' };
+    imdbRatingFor(bravo);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(imdbRatingFor(bravo)).toBe('7.1');
+  });
+});

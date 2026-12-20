@@ -595,3 +595,23 @@ describe('rating queue watchdog', () => {
     expect(asked).toBe(0);
   });
 });
+
+describe('rating queue backoff', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('grows the pause once for failures that land together', async () => {
+    vi.useFakeTimers();
+    let failing = true;
+    resetImdbRatingsForTest(() => (failing
+      ? Promise.reject(Object.assign(new Error('HTTP 503'), { status: 503 }))
+      : Promise.resolve(JSON.stringify({ d: [], metas: [], search: [] }))));
+    for (let i = 0; i < 6; i++) imdbRatingFor({ kind: 'movie', name: `title ${i} - 2020` });
+    await vi.advanceTimersByTimeAsync(100);
+    const state = imdbQueueState();
+    expect(state.backoffSec).toBe(10);
+    failing = false;
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(imdbQueueState().queued).toBe(0);
+    expect(imdbQueueState().backoffSec).toBe(0);
+  });
+});

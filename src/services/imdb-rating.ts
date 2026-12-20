@@ -49,7 +49,7 @@ const MISS_TTL_MS = 7 * 24 * 3600 * 1000;
 const ERROR_TTL_MS = 2 * 3600 * 1000;
 const MAX_ATTEMPTS = 3;
 const BACKOFF_START_MS = 10000;
-const BACKOFF_MAX_MS = 5 * 60 * 1000;
+const BACKOFF_MAX_MS = 60 * 1000;
 const MAX_RECORDS = 25000;
 const MAX_CONCURRENT = 6;
 const MAX_QUEUE = 3500;
@@ -748,8 +748,11 @@ function pump(): void {
           scheduleSave();
           return;
         }
-        backoffMs = Math.min(backoffMs ? backoffMs * 2 : BACKOFF_START_MS, BACKOFF_MAX_MS);
-        pausedUntil = Date.now() + backoffMs;
+        // Lookups running together fail together: one outage grows the pause once.
+        if (Date.now() >= pausedUntil) {
+          backoffMs = Math.min(backoffMs ? backoffMs * 2 : BACKOFF_START_MS, BACKOFF_MAX_MS);
+          pausedUntil = Date.now() + backoffMs;
+        }
         job.tries = (job.tries ?? 0) + 1;
         if (job.tries < MAX_ATTEMPTS) {
           retry = true;
